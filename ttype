@@ -1,0 +1,766 @@
+#!/usr/bin/env python3
+"""A small terminal notebook."""
+import argparse
+import base64
+import fcntl
+import hashlib
+import curses
+import json
+import os
+import plistlib
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import unicodedata
+from collections import deque
+from pathlib import Path
+from typing import NamedTuple
+
+BOLD, UNDERLINE = 1, 2
+
+
+class Notebook:
+    def __init__(self):
+        base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
+        folder = Path(base) / "terminaltyper"
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.db = sqlite3.connect(folder / "notes.sqlite3", timeout=1)
+        self.db.execute("""CREATE TABLE IF NOT EXISTS notes
+            (id INTEGER PRIMARY KEY, revision INTEGER, modified REAL,
+             title TEXT, body TEXT)""")
+
+    def save(self, note, revision, cells):
+        title = "".join(ch for ch, _ in cells).strip().split("\n", 1)[0][:80]
+        values = time.time(), title or "Untitled", json.dumps(cells, ensure_ascii=False)
+        with self.db:
+            if note is not None:
+                result = self.db.execute("""UPDATE notes SET revision=revision+1,
+                    modified=?, title=?, body=? WHERE id=? AND revision=?""",
+                    (*values, note, revision))
+                if result.rowcount:
+                    return note, revision + 1, False
+            result = self.db.execute("""INSERT INTO notes
+                (modified,title,body,revision) VALUES (?,?,?,1)""", values)
+            return result.lastrowid, 1, note is not None
+
+    def version(self):
+        return self.db.execute("PRAGMA data_version").fetchone()[0]
+
+    def history(self):
+        return self.db.execute(
+            "SELECT id, modified, title FROM notes ORDER BY modified DESC, id DESC"
+        ).fetchall()
+
+    def load(self, note):
+        revision, body = self.db.execute(
+            "SELECT revision, body FROM notes WHERE id=?", (note,)
+        ).fetchone()
+        return revision, [tuple(cell) for cell in json.loads(body)]
+
+
+def width(ch):
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def layout(cells, limit):
+    positions = []
+    row = col = 0
+    for ch, _ in cells:
+        size = width(ch)
+        if ch != "\n" and col and col + size > limit:
+            row, col = row + 1, 0
+        positions.append((row, col))
+        if ch == "\n":
+            row, col = row + 1, 0
+        else:
+            col += size
+    positions.append((row, col))
+    return positions
+
+
+def draw_text(win, y, x, text, attr=0):
+    h, w = win.getmaxyx()
+    if y < 0 or y >= h or x < 0 or x >= w:
+        return
+    # Reserve the last column to avoid curses' bottom-right wrap.
+    room = w - x - 1
+    end = 0
+    for ch in text:
+        room -= width(ch)
+        if room < 0:
+            break
+        end += 1
+    if end:
+        win.addstr(y, x, text[:end], attr)
+
+
+class Mouse(NamedTuple):
+    action: str
+    x: int
+    y: int
+
+
+def mouse_event(button, x, y, released):
+    if button & 64:
+        if released or button & 3 > 1:
+            return None
+        return Mouse("wheel_down" if button & 1 else "wheel_up", x - 1, y - 1)
+    if button & 3 not in (0, 3):
+        return None
+    action = "release" if released else "move" if button & 32 else "press"
+    return Mouse(action, x - 1, y - 1)
+
+
+ACTIONS = (
+    ("Bold", "Ctrl+B", "\x02"), ("Underline", "Ctrl+U", "\x15"),
+    ("Undo", "Ctrl+Z", "\x1a"), ("Redo", "Ctrl+Y", "\x19"),
+    ("Delete word", "Ctrl+W", "\x17"), ("Delete line", "Ctrl+K", "\x0b"),
+    ("History", "Ctrl+O", "\x0f"), ("New note", "Ctrl+N", "\x0e"),
+    ("Save", "Ctrl+S", "\x13"), ("Save and quit", "Ctrl+Q", "\x11"),
+)
+
+
+class Paste(NamedTuple):
+    text: str
+
+
+def read_paste(win):
+    end = list("\x1b[201~")
+    chars = []
+    win.timeout(-1)
+    while True:
+        ch = win.get_wch()
+        if isinstance(ch, str):
+            chars.append(ch)
+            if ch == "~" and chars[-len(end):] == end:
+                return Paste("".join(chars[:-len(end)]))
+
+
+NAV_KEYS = {
+    "A": curses.KEY_UP, "B": curses.KEY_DOWN, "C": curses.KEY_RIGHT,
+    "D": curses.KEY_LEFT, "H": curses.KEY_HOME, "F": curses.KEY_END,
+    "1~": curses.KEY_HOME, "7~": curses.KEY_HOME, "3~": curses.KEY_DC,
+    "5~": curses.KEY_PPAGE, "6~": curses.KEY_NPAGE,
+    "4~": curses.KEY_END, "8~": curses.KEY_END,
+}
+
+
+def read_key(win):
+    key = win.get_wch()
+    if key != "\x1b":
+        return key
+    # Read escape sequences ourselves: macOS curses versions differ in
+    # how they decode SGR mouse reports and modified Backspace.
+    win.timeout(50)
+    try:
+        prefix = win.get_wch()
+        if prefix in ("\x7f", "\b"):
+            return "\x17"
+        if prefix == "\x1b":
+            curses.unget_wch(prefix)
+            return key
+        if prefix not in ("[", "O"):
+            return None
+        sequence = ""
+        while len(sequence) < 48:
+            part = win.get_wch()
+            if not isinstance(part, str):
+                return part
+            sequence += part
+            if "@" <= part <= "~":
+                break
+        if prefix == "[" and sequence == "200~":
+            return read_paste(win)
+        if sequence in NAV_KEYS:
+            return NAV_KEYS[sequence]
+        if sequence == "M" and prefix == "[":
+            button, x, y = (win.getch() - 32 for _ in range(3))
+            if min(button, x, y) >= 0:
+                return mouse_event(button, x, y, button & 3 == 3)
+        mouse = re.fullmatch(r"<(\d+);(\d+);(\d+)([Mm])", sequence)
+        if mouse:
+            button, x, y = map(int, mouse.groups()[:3])
+            return mouse_event(button, x, y, mouse[4] == "m")
+        if sequence == "27u":
+            return "\x1b"
+        modified = re.fullmatch(r"(\d+);(\d+)u", sequence)
+        if modified:
+            code, mod = map(int, modified.groups())
+            if code in (8, 127):
+                return {3: "\x17", 9: "\x0b"}.get(mod)
+            if mod == 5 and 97 <= code <= 122:
+                return chr(code - 96)
+    except curses.error:
+        return key
+    return None
+
+
+def copy_text(text):
+    if sys.platform == "darwin":
+        command = ["pbcopy"]
+    elif os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+        command = ["wl-copy"]
+    elif shutil.which("xclip"):
+        command = ["xclip", "-selection", "clipboard"]
+    else:
+        return "Clipboard unavailable"
+    try:
+        subprocess.run(command, input=text.encode("utf-8"), check=True, timeout=2,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return "Clipboard unavailable"
+    return "Copied selection"
+
+
+class Editor:
+    def __init__(self, win, book, note=None):
+        self.win, self.book = win, book
+        self.history = None
+        self.menu = None
+        self.pressed_row = None
+        self.version = book.version()
+        if note is None:
+            self.reset()
+        else:
+            self.reset(note, *book.load(note))
+
+    def reset(self, note=None, revision=0, cells=None):
+        self.note, self.revision = note, revision
+        self.cells = cells or []
+        self.pos = len(self.cells)
+        self.anchor = None
+        self.dragging = False
+        self.drag_edge = None
+        self.style = self.cells[-1][1] if self.cells else 0
+        self.undo, self.redo = deque(maxlen=200), deque(maxlen=200)
+        self.top, self.dirty = 0, False
+        self.follow_cursor = True
+        self.history_top = 0
+        self.status = "Saved" if note else "New note"
+
+    def save(self):
+        if self.dirty:
+            self.note, self.revision, copied = self.book.save(
+                self.note, self.revision, self.cells)
+            self.status = "Concurrent edit saved as a new note" if copied else "Saved"
+            self.dirty = False
+
+    def refresh(self):
+        if self.dirty or self.dragging or self.pressed_row is not None:
+            return False
+        version = self.book.version()
+        if version == self.version:
+            return False
+        changed = False
+        if self.history is not None:
+            selected = self.history[self.selected][0] if self.history else None
+            self.history = self.book.history()
+            self.selected = next((i for i, row in enumerate(self.history)
+                                  if row[0] == selected), 0)
+            changed = True
+        if self.note is not None:
+            row = self.book.db.execute(
+                "SELECT revision, body FROM notes WHERE id=? AND revision<>?",
+                (self.note, self.revision)).fetchone()
+            if row:
+                cells = [tuple(cell) for cell in json.loads(row[1])]
+                # Keep cursor offsets in the unchanged prefix and suffix.
+                first = 0
+                limit = min(len(self.cells), len(cells))
+                while first < limit and self.cells[first][0] == cells[first][0]:
+                    first += 1
+                tail = 0
+                while tail < limit-first and self.cells[-1-tail][0] == cells[-1-tail][0]:
+                    tail += 1
+                if self.pos > first:
+                    if self.pos >= len(self.cells)-tail:
+                        self.pos += len(cells)-len(self.cells)
+                    else:
+                        self.pos = min(self.pos, len(cells)-tail)
+                self.cells, self.revision = cells, row[0]
+                self.anchor = None
+                self.undo.clear()
+                self.redo.clear()
+                self.status = "Updated from another terminal"
+                changed = True
+        self.version = version
+        return changed
+
+    def replace(self, start, end, insert):
+        self.anchor = None
+        self.dragging = False
+        removed = self.cells[start:end]
+        self.undo.append((start, removed, insert, self.pos))
+        self.redo.clear()
+        self.cells[start:end] = insert
+        self.pos = start + len(insert)
+        self.changed()
+
+    def selection(self):
+        if self.anchor is None:
+            return self.pos, self.pos
+        return min(self.pos, self.anchor), max(self.pos, self.anchor)
+
+    def mouse(self, event):
+        h, w = self.win.getmaxyx()
+        if self.history is not None or w < 12 or h < 5:
+            return
+        if event.action == "press":
+            self.dragging = 1 <= event.y <= h - 3
+        if not self.dragging:
+            return
+        self.follow_cursor = True
+        self.drag_edge = None
+        if event.action == "move" and (event.y < 1 or event.y > h-3):
+            self.drag_edge = event
+        positions = layout(self.cells, w - 2)
+        row = min(positions[-1][0], max(0, self.top + event.y - 1))
+        indices = [i for i, (r, _) in enumerate(positions) if r == row]
+        if self.top + event.y - 1 > positions[-1][0]:
+            self.pos = len(self.cells)
+        elif event.x > positions[indices[-1]][1] and row < positions[-1][0] and self.cells[indices[-1]][0] != "\n":
+            self.pos = indices[-1] + 1
+        else:
+            self.pos = min(indices, key=lambda i: abs(positions[i][1] - event.x))
+        if event.action == "press":
+            self.anchor = self.pos
+        elif event.action == "release":
+            self.dragging = False
+            start, end = self.selection()
+            if start < end:
+                self.status = copy_text("".join(ch for ch, _ in self.cells[start:end]))
+            else:
+                self.anchor = None
+
+    def delete_word(self):
+        start = self.pos
+        if start and self.cells[start - 1][0] == "\n":
+            self.replace(start - 1, start, [])
+            return
+        while start and self.cells[start - 1][0] != "\n" and self.cells[start - 1][0].isspace():
+            start -= 1
+        if start:
+            def word_char(ch):
+                return ch.isalnum() or ch == "_" or bool(unicodedata.combining(ch))
+            category = word_char(self.cells[start - 1][0])
+            while start:
+                ch = self.cells[start - 1][0]
+                if ch.isspace() or word_char(ch) != category:
+                    break
+                start -= 1
+        if start != self.pos:
+            self.replace(start, self.pos, [])
+
+    def delete_line(self):
+        start = end = self.pos
+        while start and self.cells[start - 1][0] != "\n":
+            start -= 1
+        while end < len(self.cells) and self.cells[end][0] != "\n":
+            end += 1
+        if end < len(self.cells):
+            end += 1
+        elif start:
+            start -= 1
+        if start != end:
+            self.replace(start, end, [])
+
+    def changed(self):
+        self.follow_cursor = True
+        if not self.dirty:
+            self.deadline = time.monotonic() + 0.15
+        self.dirty = True
+        self.status = "Saving…"
+
+    def replay(self, backwards):
+        source, dest = (self.undo, self.redo) if backwards else (self.redo, self.undo)
+        if source:
+            self.anchor = None
+            start, old, new, previous = entry = source.pop()
+            dest.append(entry)
+            remove, insert = (new, old) if backwards else (old, new)
+            self.cells[start:start + len(remove)] = insert
+            self.pos = previous if backwards else start + len(new)
+            self.changed()
+
+    def paint(self):
+        win = self.win
+        h, w = win.getmaxyx()
+        win.erase()
+        if h < 5 or w < 12:
+            draw_text(win, 0, 0, "Enlarge terminal")
+            win.refresh()
+            return
+        show_cursor = False
+        if self.menu is not None:
+            draw_text(win, 0, 0, " Actions ", curses.A_REVERSE)
+            first = max(0, self.menu - (h - 3))
+            for i, (label, shortcut, _) in enumerate(ACTIONS[first:first+h-2], first):
+                draw_text(win, i-first+1, 0, f" {label:<16} {shortcut}",
+                          curses.A_REVERSE if i == self.menu else 0)
+            draw_text(win, h-1, 0, "Click an action   ↑↓ Choose   Enter Run   Esc Back")
+        elif self.history is not None:
+            draw_text(win, 0, 0, " Note history ", curses.A_REVERSE)
+            start = max(0, min(self.history_top, self.selected, len(self.history)-(h-2)),
+                        self.selected-(h-3))
+            self.history_top = start
+            for i, (note, stamp, title) in enumerate(self.history[start:start+h-2], start):
+                date = time.strftime("%b %d %H:%M", time.localtime(stamp))
+                draw_text(win, i-start+1, 0, f" {date}  #{note}  {title}",
+                          curses.A_REVERSE if i == self.selected else 0)
+            if not self.history:
+                draw_text(win, 2, 0, "Your saved notes will appear here.")
+            draw_text(win, h-1, 0, "↑↓ Choose   Enter Open   Esc Back   ^O Refresh")
+        else:
+            positions = layout(self.cells, w-2)
+            row, col = positions[self.pos]
+            height = h - 3
+            self.top = max(0, min(self.top, positions[-1][0] + 1 - height))
+            if self.follow_cursor:
+                self.top = max(min(self.top, row), row - height + 1)
+            show_cursor = self.top <= row < self.top + height
+            name = f"Note #{self.note}" if self.note else "New note"
+            modes = ("  BOLD" if self.style & BOLD else "") + (
+                "  UNDERLINE" if self.style & UNDERLINE else "")
+            draw_text(win, 0, 0, f" {name}{modes}   {self.status} ", curses.A_REVERSE)
+            start, end = self.selection()
+            for i, ((ch, style), (r, c)) in enumerate(zip(self.cells, positions)):
+                if self.top <= r < self.top + h-3 and (ch != "\n" or start <= i < end):
+                    attr = (curses.A_BOLD if style & BOLD else 0)
+                    if style & UNDERLINE:
+                        attr |= curses.A_UNDERLINE
+                    if start <= i < end:
+                        attr |= curses.A_REVERSE
+                    draw_text(win, r-self.top+1, c, " " if ch == "\n" else ch, attr)
+            draw_text(win, h-2, 0, "[Actions]  Esc opens menu   Drag to select and copy")
+            draw_text(win, h-1, 0, "^O History  ^N New  ^Q Quit   Wheel / PgUp PgDn Scroll")
+            if show_cursor:
+                win.move(row-self.top+1, col)
+        try:
+            curses.curs_set(int(show_cursor))
+        except curses.error:
+            pass
+        win.refresh()
+
+    def key(self, k):
+        if k == curses.KEY_RESIZE:
+            return True
+        h, w = self.win.getmaxyx()
+        wheel = isinstance(k, Mouse) and k.action in ("wheel_up", "wheel_down")
+        if wheel or k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
+            if h < 5 or w < 12:
+                return True
+            height = h - (3 if self.menu is None and self.history is None else 2)
+            step = 3 if wheel else height
+            if (wheel and k.action == "wheel_up") or k == curses.KEY_PPAGE:
+                step = -step
+            if self.menu is not None:
+                self.menu = max(0, min(len(ACTIONS)-1, self.menu + step))
+            elif self.history is not None:
+                self.history_top = max(0, min(len(self.history)-height, self.history_top + step))
+                self.selected = max(self.history_top, min(self.selected, self.history_top + height-1))
+            else:
+                last_row = layout(self.cells, w-2)[-1][0]
+                self.top = max(0, min(last_row + 1 - height, self.top + step))
+                self.follow_cursor = False
+            return True
+        if isinstance(k, Mouse):
+            if self.menu is None and self.history is None:
+                if k.action == "press" and k.y == h-2 and 0 <= k.x < 9:
+                    self.menu = 0
+                    self.pressed_row = None
+                else:
+                    self.mouse(k)
+                return True
+            current = self.menu if self.menu is not None else self.selected
+            count = len(ACTIONS) if self.menu is not None else len(self.history)
+            first = self.history_top if self.menu is None else max(0, current - (h - 3))
+            index = first + k.y - 1
+            valid = 1 <= k.y <= h - 2 and 0 <= index < count
+            if k.action == "press":
+                self.pressed_row = index if valid else None
+                return True
+            if k.action != "release":
+                return True
+            pressed = self.pressed_row
+            self.pressed_row = None
+            if not valid or pressed != index:
+                return True
+            if self.menu is not None:
+                self.menu = index
+            else:
+                self.selected = index
+            k = "\r"
+        if self.menu is not None:
+            if k in (curses.KEY_UP, curses.KEY_DOWN):
+                self.menu = (self.menu + (1 if k == curses.KEY_DOWN else -1)) % len(ACTIONS)
+                return True
+            if k in ("\r", "\n", curses.KEY_ENTER):
+                k = ACTIONS[self.menu][2]
+            elif k != "\x1b":
+                return True
+            self.menu = None
+            if k == "\x1b":
+                return True
+        elif k == "\x1b" and self.history is None:
+            if self.anchor is None:
+                self.menu = 0
+            self.anchor = None
+            self.dragging = False
+            return True
+        start, end = self.selection()
+        if k == "\x11":
+            self.save()
+            return False
+        if self.history is not None:
+            if k in ("\x1b", "\x0f"):
+                if k == "\x1b":
+                    self.history = None
+                else:
+                    self.history, self.selected = self.book.history(), 0
+            elif self.history:
+                if k == curses.KEY_UP:
+                    self.selected = max(0, self.selected-1)
+                elif k == curses.KEY_DOWN:
+                    self.selected = min(len(self.history)-1, self.selected+1)
+                elif k in ("\n", "\r", curses.KEY_ENTER):
+                    note = self.history[self.selected][0]
+                    self.reset(note, *self.book.load(note))
+                    self.history = None
+            return True
+        if isinstance(k, Paste):
+            content = k.text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
+            insert = [(ch, self.style) for ch in content if ch == "\n" or ch.isprintable()]
+            if insert:
+                self.replace(start, end, insert)
+            return True
+        if k in ("\x0e", "\x0f", "\x13"):
+            self.save()
+            if k == "\x0e":
+                self.reset()
+            elif k == "\x0f":
+                self.history, self.selected = self.book.history(), 0
+        elif k in ("\x02", "\x15"):
+            flag = BOLD if k == "\x02" else UNDERLINE
+            if start == end:
+                self.style ^= flag
+            else:
+                selected = self.cells[start:end]
+                remove = all(style & flag for _, style in selected)
+                cursor = self.pos
+                self.replace(start, end, [(ch, style & ~flag if remove else style | flag)
+                                          for ch, style in selected])
+                self.pos = cursor
+                self.anchor = start if cursor == end else end
+        elif k in ("\x1a", "\x19"):
+            self.replay(k == "\x1a")
+        elif k in (curses.KEY_LEFT, curses.KEY_RIGHT):
+            self.follow_cursor = True
+            self.anchor = None
+            if start < end:
+                self.pos = start if k == curses.KEY_LEFT else end
+            else:
+                self.pos = max(0, min(len(self.cells), self.pos + (1 if k == curses.KEY_RIGHT else -1)))
+        elif k in (curses.KEY_HOME, curses.KEY_END, curses.KEY_UP, curses.KEY_DOWN):
+            self.follow_cursor = True
+            self.anchor = None
+            positions = layout(self.cells, max(1, self.win.getmaxyx()[1]-2))
+            row, col = positions[self.pos]
+            target = row + (k == curses.KEY_DOWN) - (k == curses.KEY_UP)
+            candidates = [i for i, (r, _) in enumerate(positions) if r == target]
+            if candidates:
+                if k == curses.KEY_HOME:
+                    self.pos = candidates[0]
+                elif k == curses.KEY_END:
+                    self.pos = candidates[-1]
+                else:
+                    self.pos = min(candidates, key=lambda i: abs(positions[i][1]-col))
+        elif start < end and k in ("\x7f", "\b", curses.KEY_BACKSPACE, curses.KEY_DC, "\x17", "\x0b"):
+            self.replace(start, end, [])
+        elif k == "\x17":
+            self.delete_word()
+        elif k == "\x0b":
+            self.delete_line()
+        elif k in ("\x7f", "\b", curses.KEY_BACKSPACE):
+            if self.pos:
+                self.replace(self.pos-1, self.pos, [])
+        elif k == curses.KEY_DC:
+            if self.pos < len(self.cells):
+                self.replace(self.pos, self.pos+1, [])
+        elif k in ("\n", "\r", curses.KEY_ENTER, "\t") or isinstance(k, str) and k.isprintable():
+            value = "\n" if k in ("\n", "\r", curses.KEY_ENTER) else "    " if k == "\t" else k
+            self.replace(start, end, [(ch, self.style) for ch in value])
+        return True
+
+    def run(self):
+        curses.raw()
+        curses.nonl()
+        self.win.keypad(False)
+        # Button-motion tracking, SGR coordinates, and disambiguated keys.
+        self.win.refresh()
+        sys.stdout.write("\x1b[?2004h\x1b[?1002h\x1b[?1006h\x1b[>1u")
+        sys.stdout.flush()
+        try:
+            self.edit_loop()
+        finally:
+            sys.stdout.write("\x1b[<u\x1b[?1006l\x1b[?1002l\x1b[?2004l")
+            sys.stdout.flush()
+
+    def edit_loop(self):
+        next_refresh = time.monotonic() + 0.4
+        next_scroll = 0
+        pending_paint = True
+        while True:
+            if pending_paint:
+                self.paint()
+            pending_paint = False
+            self.win.timeout(75 if self.dirty or self.dragging else 400)
+            try:
+                k = read_key(self.win)
+            except curses.error:
+                k = None
+            try:
+                if k is not None:
+                    if not self.key(k):
+                        return
+                    pending_paint = True
+                now = time.monotonic()
+                if self.dragging and self.drag_edge and now >= next_scroll:
+                    if k is None:
+                        self.mouse(self.drag_edge)
+                        pending_paint = True
+                    next_scroll = now + 0.075
+                if now >= next_refresh:
+                    next_refresh = now + 0.4
+                    pending_paint = self.refresh() or pending_paint
+                if self.dirty and now >= self.deadline:
+                    self.save()
+                    pending_paint = True
+            except sqlite3.Error as error:
+                self.status = f"Save or read failed: {error}"
+                self.deadline = time.monotonic() + 1
+                pending_paint = True
+
+
+UPDATE_URL = "https://api.github.com/repos/khandelwaly940/ttype/contents/ttype?ref=main"
+INSTALL_DIR = Path.home() / ".local/share/ttype"
+INSTALLED = INSTALL_DIR / "ttype"
+COMMAND = Path.home() / ".local/bin/ttype"
+
+
+def write_atomic(path, data, mode):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        temp = Path(out.name)
+        try:
+            out.write(data)
+            out.flush()
+            os.fchmod(out.fileno(), mode)
+            os.fsync(out.fileno())
+            out.close()
+            os.replace(temp, path)
+        finally:
+            if temp.exists():
+                temp.unlink()
+
+
+def update():
+    # Lock the whole fetch/install operation across manual and scheduled runs.
+    with (INSTALL_DIR / "update.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        request = urllib.request.Request(UPDATE_URL, headers={"User-Agent": "ttype-updater"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read(2_000_000))
+        source = base64.b64decode(payload["content"].replace("\n", ""), validate=True)
+        header = b"blob " + str(len(source)).encode() + b"\0"
+        if hashlib.sha1(header + source).hexdigest() != payload["sha"]:
+            raise ValueError("download did not match the GitHub blob")
+        if INSTALLED.exists() and INSTALLED.read_bytes() == source:
+            return False
+        compile(source, "ttype", "exec")
+        write_atomic(INSTALLED, source, 0o755)
+        return True
+
+
+def schedule_updates():
+    # Use the installation interpreter even when the scheduler has a limited PATH.
+    args = [sys.executable, str(INSTALLED), "--update"]
+    if sys.platform == "darwin":
+        label = "me.yashkhandelwal.ttype.update"
+        agent = Path.home() / "Library/LaunchAgents" / (label + ".plist")
+        spec = {"Label": label, "ProgramArguments": args,
+                "StartCalendarInterval": {"Hour": 12, "Minute": 0}}
+        write_atomic(agent, plistlib.dumps(spec), 0o644)
+        domain = f"gui/{os.getuid()}"
+        subprocess.run(["launchctl", "bootout", domain + "/" + label],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["launchctl", "bootstrap", domain, str(agent)], check=True)
+        return
+    if shutil.which("systemctl") and subprocess.run(
+            ["systemctl", "--user", "show-environment"], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL).returncode == 0:
+        folder = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
+        def quote(arg):
+            return '"' + arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+        service = "[Unit]\nDescription=Update ttype\n[Service]\nType=oneshot\nExecStart=" + " ".join(map(quote, args)) + "\n"
+        timer = "[Unit]\nDescription=Daily ttype update\n[Timer]\nOnCalendar=daily\nPersistent=true\n[Install]\nWantedBy=timers.target\n"
+        write_atomic(folder / "ttype-update.service", service.encode(), 0o644)
+        write_atomic(folder / "ttype-update.timer", timer.encode(), 0o644)
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+        subprocess.run(["systemctl", "--user", "enable", "--now", "ttype-update.timer"], check=True)
+        return
+    raise OSError("Daily updates require a macOS login session or a Linux systemd user session. Run --install again in that session.")
+
+
+def install():
+    if os.path.lexists(COMMAND) and not (COMMAND.is_symlink() and COMMAND.resolve() == INSTALLED):
+        raise OSError(f"{COMMAND} already exists. Move it before installing this copy.")
+    INSTALL_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    update()
+    schedule_updates()
+    COMMAND.parent.mkdir(parents=True, exist_ok=True)
+    if not COMMAND.is_symlink():
+        COMMAND.symlink_to(INSTALLED)
+    print(f"Installed {COMMAND}. Daily updates are enabled.")
+    if str(COMMAND.parent) not in os.get_exec_path():
+        print('Add this line to your shell profile: export PATH="$HOME/.local/bin:$PATH"')
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(prog="ttype", description=__doc__)
+    parser.add_argument("--note", type=int, help="reopen a saved note by its number")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--install", action="store_true", help="install for this user and enable daily updates")
+    mode.add_argument("--update", action="store_true", help="update the installed CLI from GitHub")
+    args = parser.parse_args()
+    if args.install or args.update:
+        try:
+            if args.install:
+                install()
+            elif INSTALLED.is_file():
+                print("Updated ttype." if update() else "ttype is up to date.")
+            else:
+                sys.exit("Install with --install first.")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            sys.exit(f"ttype: {error}")
+        sys.exit(0)
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        sys.exit("Run ttype in an interactive terminal.")
+    try:
+        notebook = Notebook()
+        try:
+            if args.note is not None and not notebook.db.execute(
+                "SELECT 1 FROM notes WHERE id=?", (args.note,)
+            ).fetchone():
+                sys.exit(f"ttype: note #{args.note} was not found")
+            curses.wrapper(lambda screen: Editor(screen, notebook, args.note).run())
+        finally:
+            notebook.db.close()
+    except (OSError, sqlite3.Error, curses.error) as error:
+        sys.exit(f"ttype: {error}")
