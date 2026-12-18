@@ -20,10 +20,14 @@ To remove the installation on macOS, run `launchctl bootout "gui/$(id -u)/me.yas
 
 ## Editing
 
+Click **[Shortcuts]** for the key reference. To exit, click **[Actions]** and choose **Save and quit**.
+
 Click **[Actions]** in the footer or press **Esc** to open the command menu. Click a command, or choose it with the arrow keys and Enter. Esc closes the menu. With text selected, Esc first clears the selection. The menu also works when tmux or your terminal reserves a shortcut such as Ctrl+B.
 
 | Keys | Action |
 | --- | --- |
+| Ctrl+G | Highlight the selection or toggle highlighting as you type |
+| Ctrl+T | Turn a line into a list with a child, or fold and expand an existing parent |
 | Ctrl+B / Ctrl+U | Toggle bold / underline on selected text or for new typing |
 | Mouse wheel / two-finger scroll | Scroll the note or history. The insertion point stays in place while reading a note. |
 | Page Up / Page Down (Mac Fn+↑ / Fn+↓) | Scroll by one screen |
@@ -37,12 +41,18 @@ Click **[Actions]** in the footer or press **Esc** to open the command menu. Cli
 | Ctrl+S | Save immediately |
 | Ctrl+O | Open shared history, most recently edited first |
 | ↑ / ↓, Enter, Esc | Choose a saved note, open it, or return to editing |
+| D or Delete in history | Permanently delete the selected note. Press Y to confirm or Esc to cancel. |
 | Ctrl+N | Save and start a fresh note |
-| Ctrl+Q | Save and quit |
 
 History is local to your account. Click a history row or press Enter to open it. History and open notes refresh automatically when another terminal saves. Updates wait for active drags and pending edits. If edits overlap before either editor has refreshed, the later save creates a separate copy so both versions survive. Reopen a specific note from the shell with `ttype --note NUMBER`.
 
 Notes live in `~/.local/share/terminaltyper/notes.sqlite3`, or under `$XDG_DATA_HOME/terminaltyper` when configured.
+
+## Markdown and lists
+
+Type or paste Markdown directly. Headings, **bold**, *italics*, inline code, fenced code blocks and `==highlights==` are styled as you type. The markers stay visible so you can edit and copy the source.
+
+Type a title, press **Ctrl+T**, then type your first child item. Enter continues the list. Press Enter on an empty item to finish. Click the triangle beside the parent to hide or show its indented lines. Tab inserts four spaces for indentation. Fold state is local to the view. Click a checkbox in a task such as `- [ ] Send draft` to mark it complete or reopen it.
 
 ## Mac terminal settings
 
