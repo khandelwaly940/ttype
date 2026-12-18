@@ -52,7 +52,7 @@ Notes live in `~/.local/share/terminaltyper/notes.sqlite3`, or under `$XDG_DATA_
 
 Type or paste Markdown directly. Headings, **bold**, *italics*, inline code, fenced code blocks and `==highlights==` are styled as you type. The markers stay visible so you can edit and copy the source.
 
-Type a title, press **Ctrl+T**, then type your first child item. Enter continues the list. Press Enter on an empty item to finish. Click the triangle beside the parent to hide or show its indented lines. Tab inserts four spaces for indentation. Fold state is local to the view. Click a checkbox in a task such as `- [ ] Send draft` to mark it complete or reopen it.
+Type a title, press **Ctrl+T**, then type your first child item. Press Enter to continue at the same indentation, or Enter on an empty item to finish. Enter at the end of a parent title adds a child directly below it. Click the triangle to collapse the list. Reopen it to resume typing at the end of its last child. Tab inserts four spaces for indentation. Fold state is local to the view. Click a checkbox in a task such as `- [ ] Send draft` to mark it complete or reopen it.
 
 ## Mac terminal settings
 

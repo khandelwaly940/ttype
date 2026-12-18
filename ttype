@@ -436,7 +436,7 @@ class Editor:
                 del self.folds[title_end]
             else:
                 self.folds[title_end] = last
-            self.pos = bullet
+            self.pos = last
             self.anchor = None
             self.follow_cursor = True
             return
@@ -448,18 +448,33 @@ class Editor:
         self.replace(start, end, title + [(ch, 0) for ch in child])
 
     def newline(self, start, end):
-        text = self.document().text
+        doc = self.document()
+        text = doc.text
         line_start = text.rfind("\n", 0, start) + 1
         line = text[line_start:start]
         item = LIST.match(line)
+        at_end = end == len(text) or text[end] == "\n"
         prefix = ""
-        if item and start == end and (end == len(text) or text[end] == "\n"):
+        if start == end and item:
             prefix = item[0]
-            if line[len(prefix):].startswith(("[ ] ", "[x] ", "[X] ")):
-                prefix += "[ ] "
-            if len(line) == len(prefix):
-                self.replace(line_start, end, [])
-                return
+            bullet = line_start + len(item[1])
+            if at_end and bullet in doc.groups:
+                # Match the first child's indentation, including imported lists.
+                child = text[start + 1:]
+                marker = LIST.match(child)
+                prefix = marker[0] if marker else re.match(r" *", child)[0]
+            else:
+                if line[len(prefix):].startswith(("[ ] ", "[x] ", "[X] ")):
+                    prefix += "[ ] "
+                if at_end and len(line) == len(prefix):
+                    self.replace(line_start, end, [])
+                    return
+        elif start == end and line.startswith(" "):
+            if any(first < start <= last for first, last in doc.groups.values()):
+                prefix = re.match(r" *", line)[0]
+                if at_end and line == prefix:
+                    self.replace(line_start, end, [])
+                    return
         self.replace(start, end, [(ch, self.style) for ch in "\n" + prefix])
 
     def format_selection(self, flag):
