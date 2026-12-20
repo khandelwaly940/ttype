@@ -48,6 +48,12 @@ class Writing(unittest.TestCase):
         self.send(curses.KEY_END, "\r", *"Middle")
         self.assertEqual(self.e.document().text, "1. One\n2. Two\n3. Middle\n4. Three")
 
+    def test_move_numbered_item(self):
+        self.send(Paste("1. A\n2. B\n3. C"))
+        self.e.pos = 9
+        self.assertEqual(self.send("\t"), "1. A\n  1. B\n2. C")
+        self.assertEqual(self.send(curses.KEY_BTAB), "1. A\n2. B\n3. C")
+
     def test_indent_subtree(self):
         self.send(Paste("- A\n- B\n  - C\n- D"))
         self.e.pos = 7

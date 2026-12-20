@@ -586,6 +586,8 @@ class Editor:
                 self.restore_view()
                 self.undo.clear()
                 self.redo.clear()
+                if self.prompt == "Find":
+                    self.search()
                 self.notify("Updated from another terminal")
                 changed = True
         self.version = version
@@ -649,7 +651,9 @@ class Editor:
             self.replace(cursor, cursor, [(">", 0), (">", 0), (" ", 0)])
             return
         title = self.cells[line.start:line.end]
-        if not line.item:
+        if line.marker == ">":
+            title.insert(line.indent, (">", 0))
+        elif not line.item:
             title[line.indent:line.indent] = [(">", 0), (">", 0), (" ", 0)]
         self.replace(line.start, line.end, title + [("\n", 0)] + [(" ", 0)] * (line.indent+2))
 
@@ -680,7 +684,10 @@ class Editor:
             if block.start < line.start:
                 counters[depth] = number + 1
                 continue
-            expected = counters.get(depth, number)
+            # A newly nested run starts at one, even if its former sibling
+            # number was larger. Preserve imported starting numbers elsewhere.
+            moved = block.start == line.start and depth != line.indent
+            expected = counters.get(depth, 1 if moved else number)
             if block.start == line.start and depth == line.indent and line.marker[:1].isdigit():
                 expected = int(line.marker[:-1])
             counters[depth] = expected + 1
@@ -893,7 +900,7 @@ class Editor:
         elif start:
             start -= 1
         if start != end:
-            if start and self.cells[start][0] == "\n" and end == len(self.cells):
+            if self.cells[start][0] == "\n" and end == len(self.cells):
                 self.replace(start, end, [])
             else:
                 self.structure(start, end, [])
