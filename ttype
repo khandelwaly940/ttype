@@ -767,14 +767,29 @@ class Editor:
         if self.prompt == "History" and key in (curses.KEY_UP, curses.KEY_DOWN):
             self.selected = max(0, min(len(self.history)-1, self.selected + (1 if key == curses.KEY_DOWN else -1)))
             return
+        if key == curses.KEY_LEFT:
+            self.query_pos = max(0, self.query_pos - 1)
+            return
+        if key == curses.KEY_RIGHT:
+            self.query_pos = min(len(self.query), self.query_pos + 1)
+            return
+        if key in (curses.KEY_HOME, curses.KEY_END):
+            self.query_pos = 0 if key == curses.KEY_HOME else len(self.query)
+            return
+        start = end = self.query_pos
+        value = ""
         if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
-            self.query = self.query[:-1]
+            start = max(0, start - 1)
+        elif key == curses.KEY_DC:
+            end += 1
         elif isinstance(key, Paste):
-            self.query += "".join(ch for ch in key.text if ch.isprintable())
+            value = "".join(ch for ch in key.text if ch.isprintable())
         elif isinstance(key, str) and len(key) == 1 and key.isprintable():
-            self.query += key
+            value = key
         else:
             return
+        self.query = self.query[:start] + value + self.query[end:]
+        self.query_pos = start + len(value)
         if self.prompt == "Find":
             self.search()
         elif self.prompt == "History":
@@ -824,7 +839,9 @@ class Editor:
         for i, row in enumerate(rows[first:first+h]):
             label, key = row[:2]
             line = " " + label
-            if len(line)+len(key)+4 <= w:
+            if shortcuts and len(line)+len(key)+4 > w:
+                line = " " + key
+            elif len(line)+len(key)+4 <= w:
                 line += key.rjust(w-len(line)-3)
             attr = curses.A_REVERSE if self.menu == first+i else curses.A_BOLD
             draw_text(self.win, y+i, x, "│" + line[:w-2].ljust(w-2) + "│", attr)
@@ -911,16 +928,21 @@ class Editor:
             show_cursor = False
             self.paint_panel()
         if self.prompt:
-            value = self.prompt + "  " + self.query
-            room = w-2
-            for index in range(len(value)-1, -1, -1):
-                room -= width(value[index])
-                if room < 0:
-                    value = value[index+1:]
+            label = self.prompt + " "
+            left = self.query[:self.query_pos]
+            room = w - len(label) - 2
+            used = 0
+            for index in range(len(left)-1, -1, -1):
+                size = width(left[index])
+                if used + size > room:
+                    left = left[index+1:]
                     break
+                used += size
             win.move(h-1, 0)
             win.clrtoeol()
-            draw_text(win, h-1, 0, value, curses.A_BOLD)
+            draw_text(win, h-1, 0, label, self.accents)
+            draw_text(win, h-1, len(label), left + self.query[self.query_pos:])
+            win.move(h-1, len(label) + used)
             show_cursor = True
         try:
             curses.curs_set(int(show_cursor))
@@ -1046,7 +1068,7 @@ class Editor:
         start, end = self.selection()
         if self.history is not None:
             if k in ("/", "\x06"):
-                self.prompt, self.query = "History", self.filter
+                self.prompt, self.query, self.query_pos = "History", self.filter, len(self.filter)
                 return True
             if k in ("\x1b", "\x0f"):
                 if k == "\x1b":
@@ -1068,13 +1090,13 @@ class Editor:
                     self.history = None
             return True
         if k == "\x06":
-            self.prompt, self.query = "Find", ""
+            self.prompt, self.query, self.query_pos = "Find", "", 0
             self.search_origin = self.pos
             return True
         if k == "shell" or (k == "!" and start == end and
                             (not start or self.cells[start-1][0] == "\n") and
                             (start == len(self.cells) or self.cells[start][0] == "\n")):
-            self.prompt, self.query = "!", ""
+            self.prompt, self.query, self.query_pos = "!", "", 0
             self.command_started = time.monotonic()
             return True
         if k == "!" and start == end and start and self.cells[start-1][0] == "\\" and (
