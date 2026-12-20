@@ -38,24 +38,41 @@ Run `ttype` to start a new note. Type a title on the first line, then press Ente
 
 Type `[]` followed by a space to start a checklist. Press Enter to add another task or twice to finish the list. Click a checkbox to update a task. Click the triangle beside a section to fold its contents. The current line shows editable Markdown, while the rest of the note displays formatted text.
 
+### Insert a block
+
+Type `/` on a blank line. Use ↑ and ↓ or type a name to filter the list. Click a result or press Enter or Tab to insert it. Esc cancels.
+
+| Block | Example commands |
+| --- | --- |
+| Heading | `/h1`, `/h2`, `/h3` |
+| List | `/bullet`, `/number`, `/todo`, `/toggle` |
+| Quote, code or divider | `/quote`, `/code`, `/divider` |
+
 ## Editing
+
+Click **Actions** or press Esc to open the menu. Formatting and editing controls appear first. **Notes** includes history, saving and deletion. **Session** includes the shell and **Save and quit**.
 
 | Action | Control |
 | --- | --- |
 | Browse notes and search titles | Ctrl+O, then / |
 | Start a new note | Ctrl+N |
-| Insert a block on a blank line | / |
+| Save immediately | Ctrl+S |
 | Open an interactive shell on a blank line | ! |
 | Find text and move between matches | Ctrl+F, then ↑ or ↓ |
 | Bold, underline or highlight | Ctrl+B, Ctrl+U or Ctrl+G |
 | Create or fold a section | Ctrl+T |
 | Nest or outdent a list item and its children | Tab or Shift+Tab |
+| Continue on a new line within a list item | Ctrl+L |
+| Delete the previous word or the current line | Ctrl+W or Ctrl+K |
 | Select and copy | Drag, double-click a word or triple-click a line |
 | Undo or redo | Ctrl+Z or Ctrl+Y |
-| Delete a note | Ctrl+O, select the note, press D and confirm with Y |
+| Delete the current note | **Actions → Delete note**, then confirm with Y or click **Delete** |
+| Delete a note from history | Ctrl+O, select the note, press D and confirm with Y |
 | Save and quit | Open **Actions** and choose **Save and quit** |
 
-Open **Shortcuts** for the full key reference. To reopen a note by number, run `ttype --note 3` with the number shown in its header. If your terminal intercepts a shortcut, press Esc to open **Actions**. Use `\!` or `\/` for a literal leading character. On Windows, Ctrl+V pastes clipboard text into the editor.
+Open **Shortcuts** for the key reference. Use `\!` or `\/` for a literal leading character. On Windows, Ctrl+V pastes clipboard text. Shift+Enter, Option+Delete and Command+Delete also work when the terminal sends distinct key sequences for them.
+
+To reopen a note by number, run `ttype --note 3` with the number shown in its header.
 
 ## Storage and updates
 

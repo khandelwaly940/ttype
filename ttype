@@ -34,7 +34,7 @@ except ImportError:
 
 BOLD, UNDERLINE, HIGHLIGHT, ITALIC, CODE = 1, 2, 4, 8, 16
 STYLE_KEYS = {"\x02": BOLD, "\x15": UNDERLINE, "\x07": HIGHLIGHT}
-EDIT_KEYS = ("\x17", "\x0b", "\x7f", "\b", curses.KEY_BACKSPACE, curses.KEY_DC,
+EDIT_KEYS = ("\x0c", "\x17", "\x0b", "\x7f", "\b", curses.KEY_BACKSPACE, curses.KEY_DC,
              "\n", "\r", "\t", curses.KEY_ENTER)
 FOOTER = 2
 FOOTER_TEXT = "[Actions] [Shortcuts]"
@@ -42,10 +42,11 @@ INLINE = re.compile(r"(`[^`]+`|\*\*[^*]+\*\*|==[^=]+==|(?<!\*)\*[^*]+\*(?!\*))")
 LIST = re.compile(r"^( *)([-+*]|\d{1,9}[.)]|>>|>) (?:\[([ xX])\] )?")
 HEADING = re.compile(r"^( *)(#{1,6}) ")
 BLOCKS = (
-    ("Text", ""), ("Heading 1", "# "), ("Heading 2", "## "), ("Heading 3", "### "),
-    ("Bullet list", "- "), ("Numbered list", "1. "), ("Checklist", "- [ ] "),
-    ("Toggle", ">> "), ("Quote", "> "), ("Code block", "```\n\n```"),
-    ("Divider", "---\n"),
+    ("Heading 1", "# ", "h1"), ("Heading 2", "## ", "h2"), ("Heading 3", "### ", "h3"),
+    ("Bullet list", "- ", "bullets"), ("Numbered list", "1. ", "numbers"),
+    ("Checklist", "- [ ] ", "todo"), ("Toggle list", ">> ", "toggle"),
+    ("Quote", "> ", "quote"), ("Code block", "```\n\n```", "code"),
+    ("Divider", "---\n", "rule"),
 )
 
 
@@ -356,31 +357,41 @@ def mouse_event(button, x, y, released):
     return Mouse(action, x - 1, y - 1)
 
 
-ACTIONS = (
-    ("Bold", "Ctrl+B", "\x02"), ("Underline", "Ctrl+U", "\x15"),
-    ("Highlight", "Ctrl+G", "\x07"), ("Toggle list", "Ctrl+T", "\x14"),
-    ("Undo", "Ctrl+Z", "\x1a"), ("Redo", "Ctrl+Y", "\x19"),
-    ("Delete word", "Ctrl+W", "\x17"), ("Delete line", "Ctrl+K", "\x0b"),
-    ("History", "Ctrl+O", "\x0f"), ("New note", "Ctrl+N", "\x0e"),
-    ("Find", "Ctrl+F", "\x06"), ("Shell", "!", "shell"),
-    ("Save", "Ctrl+S", "\x13"), ("Save and quit", "", None),
-)
+def control(label, letter):
+    return label, "Ctrl+" + letter, chr(ord(letter) - 64)
 
 
-SHORTCUTS = tuple((label, key) for label, key, _ in ACTIONS if key) + (
-    ("Insert block", "/"),
-    ("Select", "Shift+arrows"),
-    ("Indent / outdent", "Tab / Shift+Tab"),
-    ("Line break", "Shift+Enter"),
-    ("Word / line", "2 / 3 clicks"),
-    ("Actions / back", "Esc"),
-    ("Delete in history", "D / Delete"),
-    ("Scroll", "Wheel / PgUp / PgDn"),
-    ("Select and copy", "Drag"),
+# Section headings have no key or command. Both panels use the same bindings.
+BINDINGS = (
+    ("Formatting",),
+    control("Bold", "B"), control("Underline", "U"), control("Highlight", "G"),
+    control("Toggle list", "T"), control("Line break", "L"),
+    ("Editing",),
+    control("Undo", "Z"), control("Redo", "Y"), control("Find", "F"),
+    control("Delete word", "W"), control("Delete line", "K"),
+    ("Notes",),
+    control("New note", "N"), control("History", "O"), control("Save", "S"),
 )
-if sys.platform == "darwin":
-    SHORTCUTS += (("Delete word", "Option+Delete"), ("Delete line", "Command+Delete"))
-elif WINDOWS:
+CONTROL_KEYS = {row[2] for row in BINDINGS if len(row) > 1}
+ACTIONS = BINDINGS + (
+    ("Delete note…", "", "delete_note"),
+    ("Session",),
+    ("Shell", "", "shell"), ("Save and quit", "", None),
+)
+SHORTCUTS = (
+    ("On a blank line",), ("Insert block", "/"), ("Open shell", "!"),
+    ("Start checklist", "[] + Space"),
+    ("Menus",), ("Actions / back", "Esc"), ("Choose", "↑ ↓  Enter"),
+    ("Filter blocks", "/ then type"), ("Confirm block", "Enter or Tab"),
+) + BINDINGS + (
+    ("Search and history",), ("Next / previous match", "↓ / ↑"),
+    ("Search titles", "History → /"), ("Delete note", "History → D, Y"),
+    ("Navigation",),
+    ("Indent / outdent", "Tab / Shift+Tab"), ("Select text", "Shift+arrows"),
+    ("Scroll", "Wheel / PgUp / PgDn"), ("Select and copy", "Drag"),
+    ("Copy word / line", "2 / 3 clicks"),
+)
+if WINDOWS:
     SHORTCUTS += (("Paste", "Ctrl+V"),)
 
 
@@ -447,11 +458,9 @@ def read_key(win):
         prefix = win.get_wch()
         if prefix in ("\x7f", "\b"):
             return "\x17"
-        if prefix == "\x1b":
+        if prefix not in ("[", "O"):
             curses.unget_wch(prefix)
             return key
-        if prefix not in ("[", "O"):
-            return None
         sequence = ""
         while len(sequence) < 48:
             part = win.get_wch()
@@ -464,10 +473,10 @@ def read_key(win):
             return read_paste(win)
         if sequence in ("1;2A", "1;2B", "1;2C", "1;2D"):
             return ("shift", NAV_KEYS[sequence[-1]])
-        if sequence == "Z":
+        if sequence in ("Z", "9;2u"):
             return curses.KEY_BTAB
         if sequence in ("13;2u", "27;2;13~"):
-            return "linebreak"
+            return "\x0c"
         if sequence in NAV_KEYS:
             return NAV_KEYS[sequence]
         if sequence == "M" and prefix == "[":
@@ -478,7 +487,7 @@ def read_key(win):
         if mouse:
             button, x, y = map(int, mouse.groups()[:3])
             return mouse_event(button, x, y, mouse[4] == "m")
-        if sequence == "27u":
+        if sequence in ("27u", "27;1u"):
             return "\x1b"
         modified = re.fullmatch(r"(\d+);(\d+)u", sequence)
         if modified:
@@ -1151,8 +1160,20 @@ class Editor:
             return SHORTCUTS
         if self.slash is None:
             return ACTIONS
-        return [(label, prefix.split("\n")[0].strip(), prefix) for label, prefix in BLOCKS
-                if self.slash.casefold() in label.casefold()]
+        query = self.slash.casefold()
+        matches = [(label, prefix.split("\n")[0].strip(), prefix) for label, prefix, alias in BLOCKS
+                   if query in label.casefold() or alias.startswith(query)]
+        return sorted(matches, key=lambda row: not row[0].casefold().startswith(query))
+
+    def move_menu(self, step, wrap=False):
+        rows = self.menu_rows()
+        index = self.menu + step
+        if not wrap:
+            index = max(1 if self.slash is None else 0, min(index, len(rows)-1))
+        index %= len(rows)
+        if len(rows[index]) == 1:
+            index = (index + (1 if step > 0 else -1)) % len(rows)
+        self.menu = index
 
     def filter_blocks(self, key):
         if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
@@ -1185,7 +1206,7 @@ class Editor:
         shortcuts = self.shortcut_top is not None
         rows = self.menu_rows()
         height = min(len(rows), max(1, h-4))
-        width_limit = min(w-1, 42 if shortcuts else 32)
+        width_limit = min(w-1, 44 if shortcuts else 32)
         left = min(10, w-1-width_limit) if shortcuts else 0
         first = self.shortcut_top if shortcuts else max(0, self.menu-height+1)
         top = h-height-2
@@ -1201,18 +1222,33 @@ class Editor:
         rows = self.menu_rows()
         title = "Shortcuts" if shortcuts else "Actions"
         if self.slash is not None:
-            title = "/" + self.slash
-        draw_text(self.win, y-1, x, (" "+title)[:w].ljust(w), curses.A_REVERSE)
+            title = "/" + self.slash if self.slash else "/ Insert block"
+        more = ("↑" if first else "") + ("↓" if first+h < len(rows) else "")
+        title = (" " + title)[:w-3].ljust(w-3) + more.rjust(2) + " "
+        draw_text(self.win, y-1, x, title, curses.A_REVERSE)
         for i, row in enumerate(rows[first:first+h]):
-            label, key = row[:2]
-            line = " " + label
-            if shortcuts and len(line)+len(key)+4 > w:
-                line = " " + key
-            elif len(line)+len(key)+4 <= w:
-                line += key.rjust(w-len(line)-3)
-            attr = curses.A_REVERSE if self.menu == first+i else curses.A_BOLD
-            draw_text(self.win, y+i, x, "│" + line[:w-2].ljust(w-2) + "│", attr)
-        draw_text(self.win, y+h, x, " [Back]".ljust(w), curses.A_DIM)
+            if len(row) == 1:
+                line = ("─ " + row[0] + " ")[:w-2].ljust(w-2, "─")
+                attr = self.accents
+            else:
+                label, key = row[:2]
+                room = w-4
+                if key and len(label)+len(key)+1 > room:
+                    if shortcuts:
+                        key = key.replace("Ctrl+", "^").replace(" / ", "/")
+                        if len(label)+len(key)+1 > room:
+                            label = label[:max(1, room-len(key)-2)] + "…"
+                    else:
+                        key = ""
+                line = " " + (label + key.rjust(max(0, room-len(label))))[:room] + " "
+                attr = curses.A_REVERSE if self.menu == first+i else curses.A_NORMAL
+            draw_text(self.win, y+i, x, "│" + line + "│", attr)
+        hint = " [Back]"
+        if self.slash is not None:
+            hint += "  Filter · Enter / Tab"
+        elif more:
+            hint += "   ↑ ↓ Scroll"
+        draw_text(self.win, y+h, x, hint[:w].ljust(w), curses.A_DIM)
 
     def paint(self):
         win = self.win
@@ -1242,8 +1278,6 @@ class Editor:
             if not self.history:
                 draw_text(win, 2, 0, "No matches" if self.filter else "No saved notes")
             footer = "/ Find   D Delete   Esc Back"
-            if self.pending_delete:
-                footer = f"Y/N  Delete #{self.pending_delete[0]} permanently?  Esc cancels"
             draw_text(win, h-1, 0, self.history_message or footer, curses.A_BOLD)
         else:
             positions = self.positions(w-2)
@@ -1305,6 +1339,11 @@ class Editor:
             draw_text(win, h-1, 0, FOOTER_TEXT, self.accents)
             if show_cursor:
                 win.move(row-self.top+1, col)
+        if self.pending_delete:
+            show_cursor = False
+            win.move(h-1, 0)
+            win.clrtoeol()
+            draw_text(win, h-1, 0, self.delete_prompt(w), curses.A_REVERSE)
         if self.menu is not None or self.shortcut_top is not None:
             show_cursor = False
             self.paint_panel()
@@ -1334,20 +1373,47 @@ class Editor:
             pass
         win.refresh()
 
+    def delete_prompt(self, width):
+        prompt = f"Delete note #{self.pending_delete[0]} permanently?  [Y Delete] [N Cancel]"
+        if len(prompt) >= width:
+            prompt = "Delete note? [Y] [N]" if width > 20 else "Delete? Y N"
+        return prompt
+
     def confirm_delete(self, key):
+        if isinstance(key, Mouse):
+            h, w = self.win.getmaxyx()
+            prompt = self.delete_prompt(w)
+            choice = None
+            if key.y == h-1 and 0 <= key.x < len(prompt):
+                for letter in "YN":
+                    first = prompt.index(letter)
+                    last = prompt.find("]", first)
+                    if first-1 <= key.x <= (last if last >= 0 else first):
+                        choice = letter
+            if key.action == "press":
+                self.pressed_row = choice
+            elif key.action == "release":
+                if choice and self.pressed_row == choice:
+                    key = choice
+                self.pressed_row = None
         if key in ("n", "N", "\x1b"):
             self.pending_delete = None
+            self.pressed_row = None
         elif key in ("y", "Y"):
             note, revision = self.pending_delete
-            self.pending_delete = None
+            self.pending_delete = self.pressed_row = None
             if self.book.delete(note, revision):
                 if self.note == note:
                     self.reset()
-                self.history_message = f"Deleted #{note}   Esc Back"
+                message = f"Deleted #{note}"
             else:
-                self.history_message = "Note changed or removed. Review history and try again."
-            self.history = self.book.history(self.filter)
-            self.selected = max(0, min(self.selected, len(self.history) - 1))
+                message = "Note changed or removed. Review history and try again."
+            if self.history is None:
+                self.notify(message)
+            else:
+                self.history_message = message + "   Esc Back"
+                self.history = self.book.history(self.filter)
+                self.selected = max(0, min(self.selected, len(self.history) - 1))
 
     def key(self, k):
         if k in (curses.KEY_RESIZE, "\x11"):
@@ -1367,21 +1433,33 @@ class Editor:
             return True
         h, w = self.win.getmaxyx()
         wheel = isinstance(k, Mouse) and k.action in ("wheel_up", "wheel_down")
+        if self.history is None and isinstance(k, Mouse) and k.action == "press" and k.y == h-1:
+            actions = self.menu is not None and self.slash is None
+            shortcuts = self.shortcut_top is not None
+            self.menu = self.slash = self.shortcut_top = self.pressed_row = None
+            if 0 <= k.x < len("[Actions]") and not actions:
+                self.menu = 1
+            elif FOOTER_TEXT.index("[Shortcuts]") <= k.x < len(FOOTER_TEXT) and not shortcuts:
+                self.shortcut_top = 0
+            return True
+        if k in CONTROL_KEYS and self.history is None and self.slash is None:
+            self.menu = self.shortcut_top = self.pressed_row = None
         if isinstance(k, Mouse) and k.action == "press" and (self.menu is not None or self.shortcut_top is not None):
             left, top, size, rows, first = self.panel()
             if not (left <= k.x < left+size and top <= k.y < top+rows):
                 self.menu = self.shortcut_top = self.pressed_row = self.slash = None
                 return True
         if self.shortcut_top is not None:
-            if k == "\x1b" or (isinstance(k, Mouse) and k.action == "release" and k.y == h-1 and 0 <= k.x < 6):
+            if k == "\x1b":
                 self.shortcut_top = None
             else:
+                page, first = self.panel()[3:]
                 steps = {curses.KEY_UP: -1, curses.KEY_DOWN: 1,
-                         curses.KEY_PPAGE: 2-h, curses.KEY_NPAGE: h-2}
+                         curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page}
                 step = steps.get(k, 0)
                 if wheel:
                     step = -3 if k.action == "wheel_up" else 3
-                self.shortcut_top = max(0, min(len(SHORTCUTS)-self.panel()[3], self.shortcut_top + step))
+                self.shortcut_top = max(0, min(len(SHORTCUTS)-page, first + step))
             return True
         if wheel or k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
             if h < 6 or w < 12:
@@ -1391,7 +1469,7 @@ class Editor:
             if (wheel and k.action == "wheel_up") or k == curses.KEY_PPAGE:
                 step = -step
             if self.menu is not None:
-                self.menu = max(0, min(len(self.menu_rows())-1, self.menu + step))
+                self.move_menu(step)
             elif self.history is not None:
                 self.history_top = max(0, min(len(self.history)-height, self.history_top + step))
                 self.selected = max(self.history_top, min(self.selected, self.history_top + height-1))
@@ -1402,19 +1480,13 @@ class Editor:
             return True
         if isinstance(k, Mouse):
             if self.menu is None and self.history is None:
-                if k.action == "press" and k.y == h-1:
-                    if 0 <= k.x < len("[Actions]"):
-                        self.menu = 0
-                    elif FOOTER_TEXT.index("[Shortcuts]") <= k.x < len(FOOTER_TEXT):
-                        self.shortcut_top = 0
-                    self.pressed_row = None
-                else:
-                    self.mouse(k)
+                self.mouse(k)
                 return True
             if self.menu is not None:
                 left, top, size, rows, first = self.panel()
                 index = first + k.y - top
-                valid = left <= k.x < left+size and top <= k.y < top+rows
+                valid = (left <= k.x < left+size and top <= k.y < top+rows
+                         and len(self.menu_rows()[index]) > 1)
             else:
                 index = self.history_top + k.y - 1
                 valid = 1 <= k.y <= h-2 and 0 <= index < len(self.history)
@@ -1440,9 +1512,9 @@ class Editor:
             if self.slash is not None and self.filter_blocks(k):
                 return True
             if k in (curses.KEY_UP, curses.KEY_DOWN):
-                self.menu = (self.menu + (1 if k == curses.KEY_DOWN else -1)) % len(self.menu_rows())
+                self.move_menu(1 if k == curses.KEY_DOWN else -1, wrap=True)
                 return True
-            if k in ("\r", "\n", curses.KEY_ENTER):
+            if k in ("\r", "\n", curses.KEY_ENTER) or (k == "\t" and self.slash is not None):
                 k = self.menu_rows()[self.menu][2]
                 if self.slash is not None:
                     self.menu = self.slash = None
@@ -1459,7 +1531,7 @@ class Editor:
                 return True
         elif k == "\x1b" and self.history is None:
             if self.anchor is None:
-                self.menu = 0
+                self.menu = 1
             self.anchor = None
             self.dragging = False
             return True
@@ -1492,6 +1564,13 @@ class Editor:
             self.search_origin = self.pos
             self.matches = []
             self.match_index = 0
+            return True
+        if k == "delete_note":
+            self.save()
+            if self.note is None:
+                self.notify("No saved note to delete")
+            else:
+                self.pending_delete = (self.note, self.revision)
             return True
         if k == "shell":
             self.run_shell()
@@ -1552,7 +1631,7 @@ class Editor:
                 self.replace(self.pos, self.pos+1, [])
         elif k in ("\t", curses.KEY_BTAB):
             self.indent(k == curses.KEY_BTAB)
-        elif k == "linebreak":
+        elif k == "\x0c":
             self.newline(start, end, soft=True)
         elif k in ("\n", "\r", curses.KEY_ENTER):
             self.newline(start, end)
@@ -1732,7 +1811,7 @@ def install():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="ttype", description=__doc__)
-    parser.add_argument("--version", action="version", version="ttype 2.1.0")
+    parser.add_argument("--version", action="version", version="ttype 2.2.0")
     parser.add_argument("--note", type=int, help="reopen a saved note by its number")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install", action="store_true", help="install for this user and enable daily updates")

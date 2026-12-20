@@ -21,14 +21,14 @@ with tempfile.TemporaryDirectory() as tmp:
         time.sleep(2)
         if not session.isalive():
             raise AssertionError(session.read())
-        session.write("Windows note")
+        session.write("/h2\tWindows note")
         db = Path(tmp) / "terminaltyper/notes.sqlite3"
         for _ in range(60):
             time.sleep(.1)
             if db.exists():
                 with closing(sqlite3.connect(db)) as connection:
                     row = connection.execute("SELECT body FROM notes").fetchone()
-                if row and "".join(ch for ch, _ in json.loads(row[0])) == "Windows note":
+                if row and "".join(ch for ch, _ in json.loads(row[0])) == "## Windows note":
                     break
         else:
             raise AssertionError(session.read())
