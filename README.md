@@ -18,6 +18,12 @@ The installer registers a per-user macOS LaunchAgent or Linux systemd user timer
 
 To remove the installation on macOS, run `launchctl bootout "gui/$(id -u)/me.yashkhandelwal.ttype.update"` and remove `~/Library/LaunchAgents/me.yashkhandelwal.ttype.update.plist`. On Linux, disable the timer with `systemctl --user disable --now ttype-update.timer`, delete `ttype-update.{timer,service}` from your systemd user configuration, and run `systemctl --user daemon-reload`. On either platform, remove the installed symlink `~/.local/bin/ttype` and program directory `~/.local/share/ttype`. Notes live in a separate directory described below.
 
+## Shell
+
+On an empty line, type `!git status` and press Enter to run a command in the directory where you launched ttype. Press Enter after it finishes to return. For an interactive session, type `!` and press Enter, then type `exit` to return to your note. Each session starts a new shell. The editor saves before switching. Commands and output stay out of your note.
+
+Esc cancels the prompt. Type `\!` to start a line with a literal exclamation mark. Bracketed pastes stay in the note. A terminal without bracketed paste can send pasted text as keystrokes.
+
 ## Editing
 
 Click **[Shortcuts]** for the key reference. To exit, click **[Actions]** and choose **Save and quit**.
@@ -26,6 +32,11 @@ Click **[Actions]** in the footer or press **Esc** to open the command menu. Cli
 
 | Keys | Action |
 | --- | --- |
+| Ctrl+F | Find text. Enter advances to the next match and Esc closes search. |
+| / in history | Search note titles |
+| Double-click / triple-click | Select and copy a word / line |
+| Tab / Shift+Tab | Nest or outdent list items |
+| Shift+Enter | Continue on an indented line where supported |
 | Ctrl+G | Highlight the selection or toggle highlighting as you type |
 | Ctrl+T | Turn a line into a list with a child, or fold and expand an existing parent |
 | Ctrl+B / Ctrl+U | Toggle bold / underline on selected text or for new typing |
@@ -52,7 +63,7 @@ Notes live in `~/.local/share/terminaltyper/notes.sqlite3`, or under `$XDG_DATA_
 
 Type or paste Markdown directly. Headings, **bold**, *italics*, inline code, fenced code blocks and `==highlights==` are styled as you type. The markers stay visible so you can edit and copy the source.
 
-Type a title, press **Ctrl+T**, then type your first child item. Press Enter to continue at the same indentation, or Enter on an empty item to finish. Enter at the end of a parent title adds a child directly below it. Click the triangle to collapse the list. Reopen it to resume typing at the end of its last child. Tab inserts four spaces for indentation. Fold state is local to the view. Click a checkbox in a task such as `- [ ] Send draft` to mark it complete or reopen it.
+Type a title, press **Ctrl+T**, then type your first child item. Press Enter to continue at the same indentation, or Enter on an empty item to finish. Enter at the end of a parent title adds a child directly below it. Click the triangle to collapse the list. Reopen it to resume typing at the end of its last child. Tab indents list items by two spaces and inserts four spaces in plain text. Fold state is local to the view. Click a checkbox in a task such as `- [ ] Send draft` to mark it complete or reopen it.
 
 ## Mac terminal settings
 

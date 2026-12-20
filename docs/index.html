@@ -1,24 +1,108 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ttype — A notebook in your terminal</title>
-<meta name="description" content="A small terminal editor for rich text notes on macOS and Linux. Type, autosave, and open the same notebook from any terminal.">
-<style>
-:root{color-scheme:dark;--paper:#101613;--ink:#f2f2e9;--muted:#b2beb3;--lime:#c2f585;--rule:#38443b;font-family:"DM Sans",system-ui,sans-serif}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink)}main,header,footer{max-width:74rem;margin:auto;padding-inline:clamp(1.3rem,5vw,4rem)}
-header>div,footer>div{display:flex;align-items:center;justify-content:space-between;padding-block:1.5rem;border-bottom:1px solid var(--rule)}a{color:inherit;text-underline-offset:.25em}.logo,code,kbd,.term,.over{font-family:"IBM Plex Mono",ui-monospace,monospace}.logo{font-size:1.6rem;font-weight:bold;letter-spacing:-.08em}.logo i,.caret{display:inline-block;background:var(--lime);width:.5em;height:.85em;margin-left:.12em;vertical-align:-.04em}header a{font-size:.95rem}
-.hero{display:grid;grid-template-columns:1fr 1fr;gap:clamp(2rem,5vw,5rem);align-items:center;padding-block:clamp(3rem,8vw,7rem)}h1,h2,p{margin:0}h1{font-size:clamp(3rem,6vw,6rem);line-height:.99;letter-spacing:-.065em;font-weight:650;text-wrap:balance}.over{color:var(--lime);font-size:.9rem;margin-bottom:1.5rem}.intro{max-width:36ch;color:var(--muted);font-size:1.16rem;line-height:1.6;margin:1.5rem 0 2rem}.button,button{background:var(--lime);color:#172014;border:0;border-radius:.3rem;padding:.85rem 1.25rem;font:inherit;font-weight:650;display:inline-block;text-decoration:none;cursor:pointer}
-.term{border:1px solid #536151;background:#18211b;box-shadow:10px 10px 0 #263328;border-radius:.45rem;overflow:hidden;font-size:clamp(.88rem,1.3vw,1.06rem);transform:rotate(-1deg)}.bar,.keys{background:#202c23;padding:.85rem 1.25rem;color:#c3d2c1;display:flex;justify-content:space-between}.saved{color:var(--lime)}.body{padding:2rem 1.3rem;line-height:1.8;min-height:16rem}.body b{font-size:1.2em}.keys{gap:1rem;justify-content:flex-start;font-size:.85rem}.install{border-block:1px solid var(--rule);padding:2.5rem 0;display:grid;grid-template-columns:1fr 1.7fr;gap:1.5rem 3rem}h2{font-size:2rem;letter-spacing:-.05em}.install p,footer{color:var(--muted);line-height:1.6}.cmd{background:#1b251e;border:1px solid var(--rule);padding:.65rem .75rem .65rem 1rem;display:flex;align-items:center;gap:.8rem;justify-content:space-between;margin:1rem 0}.cmd code{font-size:.94rem;overflow-wrap:anywhere}.cmd button{padding:.55rem .8rem}.links{display:flex;gap:1.4rem;flex-wrap:wrap;margin-top:.85rem}footer>div{border:0;font-size:.9rem}a:focus-visible,button:focus-visible{outline:3px solid white;outline-offset:4px}
-@media(max-width:760px){.hero,.install{grid-template-columns:1fr}.term{margin-right:.5rem}.install{gap:.8rem}.body{min-height:12rem}.hero{gap:2.5rem}}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ttype · Terminal notes</title>
+  <meta name="description" content="Install ttype for macOS and Linux. Write Markdown notes and run shell commands in the same terminal.">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8faf8; --ink: #18251e; --muted: #506157;
+      --line: #ced9d0; --link: #196244; --paper: white;
+      font: 100%/1.55 system-ui, sans-serif;
+    }
+    @media(prefers-color-scheme: dark) {
+      :root {
+        --bg: #101713; --ink: #eff6f0; --muted: #aec0b3;
+        --line: #34453b; --link: #acf2bf; --paper: #18231d;
+      }
+    }
+    * { box-sizing: border-box }
+    body { margin: 0; background: var(--bg); color: var(--ink) }
+    main { width: min(44rem, 90%); margin: clamp(2rem, 7vh, 5rem) auto }
+    header, footer, .command, nav { display: flex; align-items: center; justify-content: space-between; gap: 1rem }
+    header { margin-bottom: 1.6rem }
+    nav, footer { font-size: .94rem }
+    a { color: var(--link); text-underline-offset: .2em }
+    h1, code, dt, pre { font-family: "IBM Plex Mono", ui-monospace, monospace }
+    h1 { margin: 0; font-size: 2rem; letter-spacing: -.08em }
+    h1::after { content: ""; display: inline-block; width: .48em; height: .84em; margin-left: .14em; background: var(--link) }
+    h2 { margin: 1.9rem 0 .5rem; font-size: 1.2rem }
+    p { margin: .6rem 0; color: var(--muted) }
+    .command { background: var(--paper); border: 1px solid var(--line); border-radius: .55rem; padding: .7rem .75rem .7rem 1rem }
+    code { overflow-wrap: anywhere; font-size: .94rem }
+    button { font: inherit; color: #132217; background: #b7ee9f; border: 0; border-radius: .35rem; padding: .42rem .85rem; cursor: pointer }
+    button:hover { background: #a3e587 }
+    .terminal { background: #14201a; color: #edf5ec; border-radius: .65rem; padding: clamp(1rem,4vw,1.65rem); box-shadow: 0 8px 24px #0b191110 }
+    pre { margin: 0; font-size: clamp(.88rem, 2vw, 1rem); white-space: pre-wrap }
+    .terminal header, .terminal footer { color: #b4c9bc; font: .9rem ui-monospace, monospace }
+    .terminal footer { margin-top: 1.6rem; border-top: 1px solid #45584a; padding-top: .9rem; color: #9fe4dd }
+    mark { background: #f3dc81; color: #1b211a }
+    dl { margin: 0 }
+    dl div { display: grid; grid-template-columns: 34% 1fr; border-bottom: 1px solid var(--line); padding: .7rem 0; gap: .75rem }
+    dt { font-size: .94rem }
+    dd { margin: 0; color: var(--muted) }
+    main > footer { margin-top: 2rem; flex-wrap: wrap }
+    @media(max-width: 460px) {
+      nav { gap: .7rem }
+      dl div { grid-template-columns: 1fr; gap: .2rem }
+      .command { flex-wrap: wrap }
+    }
+  </style>
 </head>
-<body><header><div><span class="logo">ttype<i aria-hidden="true"></i></span><a href="https://github.com/khandelwaly940/ttype">GitHub</a></div></header>
-<main><section class="hero"><div><p class="over">CLI notebook / macOS + Linux</p><h1>A notebook in your terminal.</h1><p class="intro">Open a terminal and type. Each session starts a fresh note, saves as you go, and shares a local history with your other terminals.</p><a href="#install" class="button">Install ttype</a></div>
-<div class="term" aria-label="Example ttype note"><div class="bar"><span>ttype / Note #3</span><span class="saved">Saved</span></div><div class="body"><b>Ideas for Friday</b><br><br>Try the <u>smaller keyboard</u>.<br>Bring a notebook.<br>Ship the first version.<span class="caret" aria-hidden="true"></span></div><div class="keys"><span>[Actions]</span><span>[Shortcuts]</span></div></div></section>
-<section id="install" class="install"><div><h2>Install ttype</h2><p>Python 3.8+ with curses and curl.</p></div><div><p>Run this in your terminal, then launch <code>ttype</code>.</p><div class="cmd"><code id="command">curl -fsSL https://yashkhandelwal.me/ttype/install.sh | sh</code><button id="copy" type="button" aria-live="polite">Copy</button></div><p>The installer enables daily updates from GitHub using launchd on macOS or a systemd user timer on Linux. Updates take effect the next time you open the editor.</p><div class="links"><a href="install.sh" download="install-ttype.sh">Download installer</a><a href="https://github.com/khandelwaly940/ttype/blob/main/README.md">Keyboard shortcuts</a></div></div></section></main>
-<footer><div><span>ttype</span><a href="https://github.com/khandelwaly940">Yash Khandelwal</a></div></footer>
+<body>
+<main>
+  <header>
+    <h1>ttype</h1>
+    <nav><a href="https://github.com/khandelwaly940/ttype/releases/tag/v1.1.0">v1.1.0</a><a href="https://github.com/khandelwaly940/ttype">GitHub</a></nav>
+  </header>
+  <div class="terminal" aria-label="Example note">
+    <header><span>ttype &nbsp; / &nbsp; #3</span><span>Saved</span></header>
+    <pre><b>Friday</b>
+
+▾ Release
+  - [x] Test the installer
+  - [ ] Update the <mark>README</mark>
+▸ Next week</pre>
+    <footer>[Actions] [Shortcuts]</footer>
+  </div>
+  <h2>Install</h2>
+  <p>macOS or Linux with Python 3.8+, curses and curl.</p>
+  <div class="command">
+    <code id="command">curl -fsSL https://yashkhandelwal.me/ttype/install.sh | sh</code>
+    <button id="copy" type="button" aria-live="polite">Copy</button>
+  </div>
+  <p>Run <code>ttype</code> to start. Notes save locally as you type.</p>
+  <p>The installer schedules daily updates with launchd on macOS or systemd on Linux.</p>
+  <h2>Controls</h2>
+  <dl>
+    <div><dt>!git status</dt><dd>Type on an empty line and press Enter to run a command.</dd></div>
+    <div><dt>! + Enter</dt><dd>Open your shell. Type <code>exit</code> to return.</dd></div>
+    <div><dt>Ctrl+O</dt><dd>Open history. Press / to search titles.</dd></div>
+    <div><dt>Ctrl+F</dt><dd>Find text in the current note.</dd></div>
+    <div><dt>Ctrl+T</dt><dd>Create a toggle list. Tab nests an item and Shift+Tab moves it back.</dd></div>
+    <div><dt>Ctrl+G</dt><dd>Highlight selected text.</dd></div>
+  </dl>
+  <footer><a href="install.sh" download="install-ttype.sh">Download installer</a><a href="https://github.com/khandelwaly940/ttype#editing">All controls</a></footer>
+</main>
 <script>
-const copy=document.querySelector('#copy'),command=document.querySelector('#command');
-copy.onclick=async()=>{try{await navigator.clipboard.writeText(command.textContent);copy.textContent='Copied'}catch{const range=document.createRange();range.selectNodeContents(command);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);copy.textContent='Selected'}};
-</script></body></html>
+  const copy = document.querySelector('#copy')
+  const command = document.querySelector('#command')
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(command.textContent)
+      copy.textContent = 'Copied'
+    } catch {
+      const range = document.createRange()
+      range.selectNodeContents(command)
+      const selection = getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      copy.textContent = 'Selected'
+    }
+    setTimeout(() => { copy.textContent = 'Copy' }, 2000)
+  }
+</script>
+</body>
+</html>
