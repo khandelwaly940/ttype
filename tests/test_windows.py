@@ -1,4 +1,5 @@
 """Smoke-test a native Windows console, including a saved note."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -25,12 +26,24 @@ with tempfile.TemporaryDirectory() as tmp:
         for _ in range(60):
             time.sleep(.1)
             if db.exists():
-                with sqlite3.connect(db) as connection:
+                with closing(sqlite3.connect(db)) as connection:
                     row = connection.execute("SELECT body FROM notes").fetchone()
                 if row and "".join(ch for ch, _ in json.loads(row[0])) == "Windows note":
                     break
         else:
             raise AssertionError(session.read())
+        session.write("\r!")
+        time.sleep(2)
+        session.write("Set-Content -Path (Join-Path $env:XDG_DATA_HOME shell.txt) -Value works\r")
+        marker = Path(tmp) / "shell.txt"
+        for _ in range(80):
+            if marker.exists():
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError("PowerShell failed to launch")
+        session.write("exit\r")
+        time.sleep(1)
         session.write("\x1b")
         time.sleep(.3)
         session.write("\x1b[A")
