@@ -20,9 +20,9 @@ To remove the installation on macOS, run `launchctl bootout "gui/$(id -u)/me.yas
 
 ## Shell
 
-On an empty line, type `!git status` and press Enter to run a command in the directory where you launched ttype. Press Enter after it finishes to return. For an interactive session, type `!` and press Enter, then type `exit` to return to your note. Each session starts a new shell. The editor saves before switching. Commands and output stay out of your note.
+Type `!` on a blank line or choose **Actions → Shell**. ttype saves your note and opens your interactive shell immediately. Keep typing to run a command such as `!git status`. You can change directories, run programs and reuse shell history. Type `exit` to return to your note. Each visit starts a new shell in the directory where you launched ttype.
 
-Esc cancels the prompt. Type `\!` to start a line with a literal exclamation mark. Bracketed pastes stay in the note. A terminal without bracketed paste can send pasted text as keystrokes.
+Use `\!` or `\/` for a literal leading character. Inside fenced code blocks these characters are always text. Bracketed paste keeps commands in your notes. Terminals without bracketed paste send pasted content as keystrokes.
 
 ## Editing
 
@@ -32,13 +32,14 @@ Click **[Actions]** in the footer or press **Esc** to open the command menu. Cli
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+F | Find text. Enter advances to the next match and Esc closes search. |
+| Ctrl+F | Find text. Enter or ↓ advances, ↑ goes back, and Esc closes search. |
 | / in history | Search note titles |
 | Double-click / triple-click | Select and copy a word / line |
 | Tab / Shift+Tab | Nest or outdent list items |
 | Shift+Enter | Continue on an indented line where supported |
+| Shift+arrows | Extend the selection |
 | Ctrl+G | Highlight the selection or toggle highlighting as you type |
-| Ctrl+T | Turn a line into a list with a child, or fold and expand an existing parent |
+| Ctrl+T | Create a toggle section or fold and expand an existing parent |
 | Ctrl+B / Ctrl+U | Toggle bold / underline on selected text or for new typing |
 | Mouse wheel / two-finger scroll | Scroll the note or history. The insertion point stays in place while reading a note. |
 | Page Up / Page Down (Mac Fn+↑ / Fn+↓) | Scroll by one screen |
@@ -61,9 +62,14 @@ Notes live in `~/.local/share/terminaltyper/notes.sqlite3`, or under `$XDG_DATA_
 
 ## Markdown and lists
 
-Type or paste Markdown directly. Headings, **bold**, *italics*, inline code, fenced code blocks and `==highlights==` are styled as you type. The markers stay visible so you can edit and copy the source.
+On a blank line, type `/` and start typing a block name. Click a result or use the arrows and Enter. Esc cancels. For example, `/hea` filters the heading choices.
 
-Type a title, press **Ctrl+T**, then type your first child item. Press Enter to continue at the same indentation, or Enter on an empty item to finish. Enter at the end of a parent title adds a child directly below it. Click the triangle to collapse the list. Reopen it to resume typing at the end of its last child. Tab indents list items by two spaces and inserts four spaces in plain text. Fold state is local to the view. Click a checkbox in a task such as `- [ ] Send draft` to mark it complete or reopen it.
+Type Markdown directly or paste it. The current line shows its source. Other lines render headings, **bold**, *italics*, inline code and `==highlights==`. Use `>` for a quote, `---` for a divider and three backticks for a code fence.
+
+- Start an item with `- `, `1. ` or `[] `. Enter continues it. Click a checkbox to mark it complete.
+- Tab and Shift+Tab move items with their children. Press Enter on an empty item to move out one level. Backspace at the start of the text outdents or removes the marker.
+- Type `>> ` and a title, then press Enter to write inside the toggle. You can also press Ctrl+T on a title. Indented paragraphs, nested sections and tasks belong to the section.
+- Click the triangle to fold or reopen a section. ttype remembers folds when you reopen a note. Shift+Enter adds a continuation line in terminals that send the modifier.
 
 ## Mac terminal settings
 

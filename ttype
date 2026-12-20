@@ -19,7 +19,7 @@ import urllib.request
 import unicodedata
 from collections import deque
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 BOLD, UNDERLINE, HIGHLIGHT, ITALIC, CODE = 1, 2, 4, 8, 16
 STYLE_KEYS = {"\x02": BOLD, "\x15": UNDERLINE, "\x07": HIGHLIGHT}
@@ -28,11 +28,49 @@ EDIT_KEYS = ("\x17", "\x0b", "\x7f", "\b", curses.KEY_BACKSPACE, curses.KEY_DC,
 FOOTER = 2
 FOOTER_TEXT = "[Actions] [Shortcuts]"
 INLINE = re.compile(r"(`[^`]+`|\*\*[^*]+\*\*|==[^=]+==|(?<!\*)\*[^*]+\*(?!\*))")
-LIST = re.compile(r"^( *)([-+*]) ")
+LIST = re.compile(r"^( *)([-+*]|\d{1,9}[.)]|>>|>) (?:\[([ xX])\] )?")
+HEADING = re.compile(r"^( *)(#{1,6}) ")
+BLOCKS = (
+    ("Text", ""), ("Heading 1", "# "), ("Heading 2", "## "), ("Heading 3", "### "),
+    ("Bullet list", "- "), ("Numbered list", "1. "), ("Checklist", "- [ ] "),
+    ("Toggle", ">> "), ("Quote", "> "), ("Code block", "```\n\n```"),
+    ("Divider", "---\n"),
+)
+
+
+class Line(NamedTuple):
+    start: int
+    text: str
+    indent: int
+    item: Optional[re.Match]
+    code: bool
+
+    @property
+    def end(self):
+        return self.start + len(self.text)
+
+    @property
+    def bullet(self):
+        return self.start + self.indent
+
+    @property
+    def marker(self):
+        return self.item[2] if self.item else ""
+
+    def continuation(self):
+        if not self.item:
+            return " " * self.indent
+        token = self.marker
+        if token[0].isdigit():
+            token = str(int(token[:-1]) + 1) + token[-1]
+        if token == ">>":
+            return " " * (self.indent + 2)
+        task = "[ ] " if self.item[3] else ""
+        return " " * self.indent + token + " " + task
 
 
 class Markdown:
-    """Derived display styles and list ranges, indexed by source offset."""
+    """Index a note once per edit. All offsets refer to the saved source."""
 
     def __init__(self, cells):
         self.text = "".join(ch for ch, _ in cells)
@@ -40,43 +78,76 @@ class Markdown:
         self.markers = set()
         self.groups = {}
         self.tasks = set()
+        self.lines = {}
+        self.symbols = {}
+        self.heading_styles = bytearray(len(cells))
+        self.plain_tasks = set()
+        self.dividers = set()
+        self.divider_tail = set()
         parents = []
         fenced = False
         offset = 0
-        for line in self.text.split("\n"):
-            end = offset + len(line)
-            indent = len(line) - len(line.lstrip(" "))
-            while parents and indent <= parents[-1][0]:
+        for text in self.text.split("\n"):
+            indent = len(text) - len(text.lstrip(" "))
+            fence = text.lstrip().startswith("```")
+            code = fence or fenced
+            line = Line(offset, text, indent, None if code else LIST.match(text), code)
+            self.lines[offset] = line
+            while parents and indent <= parents[-1].indent:
                 self.close_group(parents.pop(), offset - 1)
-            fence = line.lstrip().startswith("```")
-            if fence or fenced:
-                self.mark(offset, end, CODE)
+            if code:
+                self.mark(offset, line.end, CODE)
                 if fence:
                     fenced = not fenced
             else:
-                if LIST.match(line):
-                    parents.append((indent, offset + indent, end))
-                    if re.match(r"[-+*] \[[ xX]\]", line[indent:]):
-                        self.tasks.add(offset + indent + 3)
-                self.format_line(line, offset)
-            offset = end + 1
+                if line.item:
+                    if line.marker != ">":
+                        parents.append(line)
+                    if line.item[3]:
+                        if line.marker in ("-", "*", "+"):
+                            self.plain_tasks.add(line.bullet)
+                        index = offset + line.item.start(3)
+                        self.tasks.add(index)
+                        self.symbols[index-1] = "☐" if line.item[3] == " " else "☑"
+                        self.markers.update((index, index+1))
+                    if line.marker == ">>":
+                        self.symbols[line.bullet] = "▾"
+                        self.markers.add(line.bullet+1)
+                    elif line.marker == ">":
+                        self.symbols[line.bullet] = "│"
+                    elif line.marker in ("-", "+", "*"):
+                        self.symbols[line.bullet] = "•"
+                self.format_line(line)
+            offset = line.end + 1
         for parent in parents:
             self.close_group(parent, len(self.text))
+        for bullet in self.plain_tasks.difference(self.groups):
+            self.markers.update((bullet, bullet+1))
+
+    def line(self, pos):
+        return self.lines[self.text.rfind("\n", 0, pos) + 1]
 
     def close_group(self, parent, end):
-        _, bullet, title_end = parent
-        if end > title_end:
-            self.groups[bullet] = (title_end, end)
+        if end > parent.end:
+            self.groups[parent.bullet] = (parent.end, end)
 
     def mark(self, start, end, flag):
         for i in range(start, end):
             self.styles[i] |= flag
 
-    def format_line(self, line, offset):
-        if re.match(r"^#{1,6} ", line):
-            self.mark(offset, offset + len(line), BOLD | UNDERLINE)
-            self.markers.update(range(offset, offset + len(line) - len(line.lstrip("#"))))
-        for match in INLINE.finditer(line):
+    def format_line(self, line):
+        text, offset = line.text, line.start
+        heading = HEADING.match(text)
+        if heading:
+            level = len(heading[2])
+            self.heading_styles[offset:line.end] = bytes([level]) * len(text)
+            heading_style = (BOLD | UNDERLINE, BOLD, BOLD, UNDERLINE, ITALIC, CODE)
+            self.mark(offset, line.end, heading_style[level-1])
+            self.markers.update(range(line.bullet, offset + heading.end()))
+        if text.strip() == "---":
+            self.dividers.add(line.bullet)
+            self.divider_tail.update((line.bullet+1, line.bullet+2))
+        for match in INLINE.finditer(text):
             token = match[0]
             if token.startswith("**"):
                 flag = BOLD
@@ -115,8 +186,23 @@ class Notebook:
             (id INTEGER PRIMARY KEY, revision INTEGER, modified REAL,
              title TEXT, body TEXT)""")
 
+        self.db.execute("""CREATE TABLE IF NOT EXISTS note_views
+            (note INTEGER PRIMARY KEY, revision INTEGER, state TEXT)""")
+
+    def store_view(self, note, revision, state):
+        with self.db:
+            self.db.execute("""INSERT OR REPLACE INTO note_views
+                SELECT id, revision, ? FROM notes WHERE id=? AND revision=? AND revision>0""",
+                (json.dumps(state), note, revision))
+
+    def view(self, note, revision):
+        row = self.db.execute("SELECT state FROM note_views WHERE note=? AND revision=?",
+                              (note, revision)).fetchone()
+        return json.loads(row[0]) if row else []
+
     def save(self, note, revision, cells):
         title = "".join(ch for ch, _ in cells).strip().split("\n", 1)[0][:80]
+        title = re.sub(r"^(?:#{1,6}|>>|[-+*]) +", "", title)
         values = time.time(), title or "Untitled", json.dumps(cells, ensure_ascii=False)
         with self.db:
             if note is not None:
@@ -151,6 +237,8 @@ class Notebook:
         with self.db:
             result = self.db.execute("""UPDATE notes SET revision=0, title='', body='[]'
                 WHERE id=? AND revision=? AND revision>0""", (note, revision))
+            if result.rowcount:
+                self.db.execute("DELETE FROM note_views WHERE note=?", (note,))
             return result.rowcount == 1
 
     def load(self, note):
@@ -169,26 +257,59 @@ def width(ch):
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
 
-def layout(cells, limit, folds=()):
+def layout(doc, limit, folds, active):
+    """Keep a source-to-screen map, including invisible syntax and folded rows."""
     positions = []
-    row = col = 0
-    hidden_until = 0
-    for i, (ch, _) in enumerate(cells):
-        if i in folds:
-            hidden_until = max(hidden_until, folds[i])
-        if i < hidden_until:
-            positions.append((-1, -1))
-            continue
-        size = width(ch)
-        if ch != "\n" and col and col + size > limit:
-            row, col = row + 1, 0
-        positions.append((row, col))
-        if ch == "\n":
-            row, col = row + 1, 0
+    row = col = hidden_until = 0
+    for line in doc.lines.values():
+        if line.start < hidden_until:
+            positions.extend([(-1, -1)] * len(line.text))
         else:
-            col += size
-    positions.append((row, col))
+            wrap_indent = len(line.item[0]) if line.item else line.indent
+            if wrap_indent > limit // 2:
+                wrap_indent = 0
+            fits = line.text.isascii() and len(line.text) <= limit
+            for n, ch in enumerate(line.text):
+                i = line.start + n
+                if i in doc.markers and line.start != active:
+                    positions.append((row, col))
+                    continue
+                if fits:
+                    positions.append((row, col))
+                    col += 1
+                    continue
+                size = width(ch)
+                if not line.code and n and line.text[n-1].isspace() and not ch.isspace():
+                    word = 0
+                    for j in range(n, len(line.text)):
+                        if line.text[j].isspace() or word > limit:
+                            break
+                        if line.start == active or line.start+j not in doc.markers:
+                            word += width(line.text[j])
+                    if col + word > limit and word <= limit-wrap_indent and col > wrap_indent:
+                        row, col = row+1, wrap_indent
+                if col + size > limit:
+                    row, col = row+1, wrap_indent
+                positions.append((row, col))
+                col += size
+            hidden_until = folds.get(line.end, 0)
+        if line.end < hidden_until:
+            positions.append((-1, -1))
+        else:
+            positions.append((row, col))
+            row, col = row+1, 0
     return positions
+
+
+def relative_time(stamp):
+    age = max(0, time.time() - stamp)
+    if age < 60:
+        return "now"
+    if age < 3600:
+        return f"{int(age/60)}m ago"
+    if age < 86400:
+        return f"{int(age/3600)}h ago"
+    return time.strftime("%b %d", time.localtime(stamp))
 
 
 def draw_text(win, y, x, text, attr=0):
@@ -236,6 +357,8 @@ ACTIONS = (
 
 
 SHORTCUTS = tuple((label, key) for label, key, _ in ACTIONS if key) + (
+    ("Insert block", "/"),
+    ("Select", "Shift+arrows"),
     ("Indent / outdent", "Tab / Shift+Tab"),
     ("Line break", "Shift+Enter"),
     ("Word / line", "2 / 3 clicks"),
@@ -299,6 +422,8 @@ def read_key(win):
                 break
         if prefix == "[" and sequence == "200~":
             return read_paste(win)
+        if sequence in ("1;2A", "1;2B", "1;2C", "1;2D"):
+            return ("shift", NAV_KEYS[sequence[-1]])
         if sequence == "Z":
             return curses.KEY_BTAB
         if sequence in ("13;2u", "27;2;13~"):
@@ -375,7 +500,12 @@ class Editor:
             self.reset(note, *book.load(note))
 
     def reset(self, note=None, revision=0, cells=None):
+        self.menu = None
+        self.notice_until = 0
         self.typing_until = 0
+        self.preferred_col = None
+        self.slash = None
+        self.last_click = None
         self.note, self.revision = note, revision
         self.cells = cells or []
         self.pos = len(self.cells)
@@ -383,6 +513,8 @@ class Editor:
         self.dragging = False
         self.drag_edge = None
         self.invalidate()
+        if note:
+            self.restore_view()
         self.style = self.cells[-1][1] if self.cells else 0
         self.undo, self.redo = deque(maxlen=200), deque(maxlen=200)
         self.top, self.dirty = 0, False
@@ -390,15 +522,30 @@ class Editor:
         self.history_top = 0
         self.status = "Saved" if note else ""
 
+    def restore_view(self):
+        for first, last, resume in self.book.view(self.note, self.revision):
+            if 0 <= first < last <= len(self.cells):
+                self.folds[first] = last
+                self.resume[first] = resume
+                if first <= self.pos < last:
+                    self.pos = last
+
+    def save_view(self):
+        if self.note and not self.dirty:
+            state = [[first, last, self.resume.get(first, last)] for first, last in self.folds.items()]
+            self.book.store_view(self.note, self.revision, state)
+
     def save(self):
         if self.dirty:
             self.note, self.revision, copied = self.book.save(
                 self.note, self.revision, self.cells)
             self.status = "Concurrent edit saved as a new note" if copied else "Saved"
             self.dirty = False
+            if self.folds:
+                self.save_view()
 
     def refresh(self):
-        if self.dirty or self.dragging or self.pressed_row is not None or self.pending_delete:
+        if self.dirty or self.dragging or self.pressed_row is not None or self.pending_delete or self.slash is not None:
             return False
         version = self.book.version()
         if version == self.version:
@@ -436,6 +583,7 @@ class Editor:
                 self.cells, self.revision = cells, row[0]
                 self.anchor = None
                 self.invalidate()
+                self.restore_view()
                 self.undo.clear()
                 self.redo.clear()
                 self.notify("Updated from another terminal")
@@ -448,6 +596,7 @@ class Editor:
         self.row_starts = []
         self.markdown = None
         self.folds = {}
+        self.resume = {}
 
     def document(self):
         if self.markdown is None:
@@ -455,9 +604,13 @@ class Editor:
         return self.markdown
 
     def positions(self, width_limit):
-        key = (width_limit, tuple(self.folds.items()))
+        doc = self.document()
+        active = doc.line(self.visible_offset(self.pos))
+        active_start = -1 if active.end in self.folds and self.pos == self.folds[active.end] else active.start
+        key = (width_limit, tuple(self.folds.items()), active_start)
         if self.cached_layout is None or self.cached_layout[0] != key:
-            positions = layout(self.cells, width_limit, self.folds)
+            self.hidden = {i for i in doc.markers if active_start < 0 or not active.start <= i < active.end}
+            positions = layout(doc, width_limit, self.folds, active_start)
             self.cached_layout = key, positions
             self.row_starts = []
             for i, (row, _) in enumerate(positions):
@@ -472,60 +625,129 @@ class Editor:
     def toggle_list(self, bullet=None):
         doc = self.document()
         cursor = self.visible_offset(self.pos)
-        start = doc.text.rfind("\n", 0, cursor) + 1
-        end = doc.text.find("\n", cursor)
-        if end < 0:
-            end = len(self.cells)
-        line = doc.text[start:end]
-        indent = len(line) - len(line.lstrip(" "))
-        if bullet is None:
-            bullet = start + indent
+        line = doc.line(cursor if bullet is None else bullet)
+        if line.code:
+            return
+        bullet = line.bullet
         if bullet in doc.groups:
-            title_end, last = doc.groups[bullet]
-            if title_end in self.folds:
-                del self.folds[title_end]
+            title, last = doc.groups[bullet]
+            if title in self.folds:
+                del self.folds[title]
+                self.pos = self.resume.pop(title, last)
+                for first, stop in self.folds.items():
+                    if first <= self.pos < stop:
+                        self.pos = stop
             else:
-                self.folds[title_end] = last
-            self.pos = last
+                self.resume[title] = cursor if title < cursor <= last else last
+                self.folds[title] = last
+                self.pos = last
             self.anchor = None
             self.follow_cursor = True
+            self.save_view()
             return
-        # Create a parent and its first child in one undoable edit.
-        title = self.cells[start:end]
-        if not LIST.match(line):
-            title[indent:indent] = [("-", 0), (" ", 0)]
-        child = "\n" + " " * (indent + 2) + "- "
-        self.replace(start, end, title + [(ch, 0) for ch in child])
+        if not line.text.strip():
+            self.replace(cursor, cursor, [(">", 0), (">", 0), (" ", 0)])
+            return
+        title = self.cells[line.start:line.end]
+        if not line.item:
+            title[line.indent:line.indent] = [(">", 0), (">", 0), (" ", 0)]
+        self.replace(line.start, line.end, title + [("\n", 0)] + [(" ", 0)] * (line.indent+2))
 
-    def newline(self, start, end):
+    def structure(self, start, end, insert):
+        """Keep a list edit and its following number changes in one undo step."""
         doc = self.document()
-        text = doc.text
-        line_start = text.rfind("\n", 0, start) + 1
-        line = text[line_start:start]
-        item = LIST.match(line)
-        at_end = end == len(text) or text[end] == "\n"
+        line = doc.line(start)
+        if not line.marker[:1].isdigit() and not any(ch.isdigit() for ch, _ in insert[:12]):
+            self.replace(start, end, insert)
+            return
+        cursor = start + len(insert)
+        proposed = self.cells[:start] + insert + self.cells[end:]
+        updated = Markdown(proposed)
+        counters = {}
+        changed_end = cursor
+        changes = []
+        for block in updated.lines.values():
+            depth = block.indent
+            for level in list(counters):
+                if level > depth:
+                    del counters[level]
+            if not block.marker[:1].isdigit():
+                counters.pop(depth, None)
+                if block.start > cursor and not counters and depth <= line.indent:
+                    break
+                continue
+            number = int(block.marker[:-1])
+            if block.start < line.start:
+                counters[depth] = number + 1
+                continue
+            expected = counters.get(depth, number)
+            if block.start == line.start and depth == line.indent and line.marker[:1].isdigit():
+                expected = int(line.marker[:-1])
+            counters[depth] = expected + 1
+            if expected != number and len(str(expected)) <= 9:
+                first = block.bullet
+                stop = first + len(block.marker) - 1
+                replacement = [(ch, proposed[first][1]) for ch in str(expected)]
+                changes.append((first, stop, replacement))
+                changed_end = max(changed_end, stop)
+        if not changes:
+            self.replace(start, end, insert)
+            return
+        left = min(start, changes[0][0])
+        right = end + changed_end - cursor
+        fragment = proposed[left:changed_end]
+        for first, stop, replacement in reversed(changes):
+            fragment[first-left:stop-left] = replacement
+            if stop <= cursor:
+                cursor += len(replacement) - (stop-first)
+        self.replace(left, right, fragment)
+        self.pos = cursor
+
+    def newline(self, start, end, soft=False):
+        doc = self.document()
+        line = doc.line(start)
         prefix = ""
-        if start == end and item:
-            prefix = item[0]
-            bullet = line_start + len(item[1])
-            if at_end and bullet in doc.groups:
-                # Match the first child's indentation, including imported lists.
-                child = text[start + 1:]
-                marker = LIST.match(child)
-                prefix = marker[0] if marker else re.match(r" *", child)[0]
-            else:
-                if line[len(prefix):].startswith(("[ ] ", "[x] ", "[X] ")):
-                    prefix += "[ ] "
-                if at_end and len(line) == len(prefix):
-                    self.replace(line_start, end, [])
+        if line.code:
+            prefix = " " * line.indent
+        elif soft:
+            prefix = " " * (len(line.item[0]) if line.item else line.indent)
+        elif start == end:
+            if line.item and start >= line.start + line.item.end():
+                if start == line.end and line.bullet in doc.groups:
+                    child = doc.lines[start+1]
+                    prefix = " " * child.indent
+                    if line.marker != ">>" and child.item:
+                        prefix = child.item[0].replace("[x]", "[ ]").replace("[X]", "[ ]")
+                elif start == line.end and not line.text[line.item.end():].strip():
+                    self.leave_item(line)
                     return
-        elif start == end and line.startswith(" "):
-            if any(first < start <= last for first, last in doc.groups.values()):
-                prefix = re.match(r" *", line)[0]
-                if at_end and line == prefix:
-                    self.replace(line_start, end, [])
+                else:
+                    prefix = line.continuation()
+            elif line.indent:
+                if start == line.end and not line.text.strip():
+                    self.replace(line.start, end, [(" ", 0)] * max(0, line.indent-2))
                     return
-        self.replace(start, end, [(ch, self.style) for ch in "\n" + prefix])
+                prefix = " " * line.indent
+        insert = [(ch, self.style) for ch in "\n" + prefix]
+        if line.marker[:1].isdigit() and not soft:
+            self.structure(start, end, insert)
+        else:
+            self.replace(start, end, insert)
+
+    def leave_item(self, line):
+        if line.indent:
+            self.indent(True)
+        else:
+            self.structure(line.start, line.start + line.item.end(), [])
+
+    def backspace(self):
+        line = self.document().line(self.pos)
+        if line.item and self.pos == line.start + line.item.end():
+            self.leave_item(line)
+        elif not line.code and line.indent and self.pos == line.bullet:
+            self.indent(True)
+        elif self.pos:
+            self.replace(self.pos-1, self.pos, [])
 
     def format_selection(self, flag):
         start, end = self.selection()
@@ -544,6 +766,7 @@ class Editor:
         self.anchor = None
         self.dragging = False
         folded = {}
+        resume = {}
         if self.folds:
             delta = len(insert) - (end - start)
             for bullet, (first, last) in self.document().groups.items():
@@ -551,8 +774,10 @@ class Editor:
                     continue
                 if end < bullet:
                     folded[first + delta] = last + delta
+                    resume[first + delta] = self.resume.get(first, last) + delta
                 elif start > last:
                     folded[first] = last
+                    resume[first] = self.resume.get(first, last)
         removed = self.cells[start:end]
         if self.typing_until > time.monotonic() and self.undo and not removed:
             previous_start, old, typed, _ = self.undo[-1]
@@ -567,6 +792,7 @@ class Editor:
         self.pos = start + len(insert)
         self.changed()
         self.folds = folded
+        self.resume = resume
 
     def selection(self):
         if self.anchor is None:
@@ -587,7 +813,8 @@ class Editor:
             self.drag_edge = event
         positions = self.positions(w - 2)
         row = min(positions[-1][0], max(0, self.top + event.y - 1))
-        indices = [i for i, (r, _) in enumerate(positions) if r == row]
+        indices = self.row_indices(row, positions)
+        previous = self.pos
         if self.top + event.y - 1 > positions[-1][0]:
             self.pos = len(self.cells)
         elif event.x > positions[indices[-1]][1] and row < positions[-1][0] and self.cells[indices[-1]][0] != "\n":
@@ -602,9 +829,11 @@ class Editor:
                     ch, style = self.cells[index]
                     self.replace(index, index+1, [("x" if ch == " " else " ", style)])
                     return
-            if self.pos in doc.groups and positions[self.pos][1] == event.x:
+            if self.pos in doc.groups and positions[self.pos][1] == event.x and not doc.text[self.pos].isdigit():
                 self.dragging = False
-                self.toggle_list(self.pos)
+                bullet = self.pos
+                self.pos = previous
+                self.toggle_list(bullet)
                 return
             now = time.monotonic()
             count = 1
@@ -664,7 +893,10 @@ class Editor:
         elif start:
             start -= 1
         if start != end:
-            self.replace(start, end, [])
+            if start and self.cells[start][0] == "\n" and end == len(self.cells):
+                self.replace(start, end, [])
+            else:
+                self.structure(start, end, [])
 
     def changed(self):
         self.invalidate()
@@ -672,7 +904,7 @@ class Editor:
         if not self.dirty:
             self.deadline = time.monotonic() + 0.15
         self.dirty = True
-        self.status = "Saving…"
+        self.status = ""
 
     def replay(self, backwards):
         source, dest = (self.undo, self.redo) if backwards else (self.redo, self.undo)
@@ -690,49 +922,88 @@ class Editor:
         self.notice_until = time.monotonic() + 2
 
     def indent(self, outdent):
-        text = self.document().text
+        doc = self.document()
         start, end = self.selection()
-        first = text.rfind("\n", 0, start) + 1
-        last = text.find("\n", max(start, end-1))
-        if last < 0:
-            last = len(text)
-        if not outdent and start == end and not LIST.match(text[first:last]):
+        line = doc.line(start)
+        final = doc.line(max(start, end-1))
+        if not outdent and start == end and not line.item:
             self.replace(start, end, [(" ", self.style)] * 4)
             return
+        last = final.end
+        if final.bullet in doc.groups:
+            last = doc.groups[final.bullet][1]
+        if outdent and not line.indent:
+            return
+        amount = min(2, line.indent) if outdent else 2
         result = []
-        offset = first
-        for line in text[first:last].split("\n"):
-            if result or offset > first:
+        offset = line.start
+        for part in doc.text[line.start:last].split("\n"):
+            if offset > line.start:
                 result.append(self.cells[offset-1])
-            if outdent:
-                skip = min(2, len(line)-len(line.lstrip(" ")))
-                result.extend(self.cells[offset+skip:offset+len(line)])
-            else:
-                result.extend([(" ", 0)] * 2)
-                result.extend(self.cells[offset:offset+len(line)])
-            offset += len(line)+1
-        if result != self.cells[first:last]:
-            self.replace(first, last, result)
-            if start == end:
-                self.pos = max(first, start + len(result) - (last-first))
-            else:
-                self.anchor = first
+            skip = min(amount, len(part) - len(part.lstrip(" "))) if outdent else 0
+            if not outdent:
+                result.extend([(" ", 0)] * amount)
+            result.extend(self.cells[offset+skip:offset+len(part)])
+            offset += len(part)+1
+        self.structure(line.start, last, result)
+        if start == end:
+            self.pos = max(line.start, start + (-amount if outdent else amount))
+        else:
+            self.anchor = line.start
 
-    def search(self, advance=False):
-        text = self.document().text
-        if not self.query:
+    def move(self, key, selecting=False):
+        self.follow_cursor = True
+        start, end = self.selection()
+        if selecting and self.anchor is None:
+            self.anchor = self.pos
+        elif not selecting:
+            self.anchor = None
+        if key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+            if start < end and not selecting:
+                self.pos = start if key == curses.KEY_LEFT else end
+            elif key == curses.KEY_RIGHT:
+                self.pos = min(len(self.cells), self.pos + 1)
+                self.pos = self.folds.get(self.pos, self.pos)
+            else:
+                self.pos = max(0, self.visible_offset(self.pos) - 1)
+            return
+        positions = self.positions(max(1, self.win.getmaxyx()[1]-2))
+        row, col = positions[self.pos]
+        target = row + (key == curses.KEY_DOWN) - (key == curses.KEY_UP)
+        if not 0 <= target < len(self.row_starts):
+            return
+        candidates = self.row_indices(target, positions)
+        if key == curses.KEY_HOME:
+            self.pos = candidates[0]
+        elif key == curses.KEY_END:
+            self.pos = candidates[-1]
+        else:
+            if self.preferred_col is None:
+                self.preferred_col = col
+            self.pos = min(candidates, key=lambda i: abs(positions[i][1] - self.preferred_col))
+
+    def row_indices(self, row, positions):
+        start = self.row_starts[row]
+        end = self.row_starts[row+1] if row+1 < len(self.row_starts) else len(positions)
+        return [i for i in range(start, end) if positions[i][0] == row and i not in self.hidden]
+
+    def search(self, step=0):
+        self.matches = []
+        if self.query:
+            self.matches = list(re.finditer(re.escape(self.query), self.document().text, re.I))
+        if not self.matches:
             self.anchor = None
             return
-        start = self.pos if advance else self.search_origin
-        pattern = re.compile(re.escape(self.query), re.I)
-        match = pattern.search(text, start) or pattern.search(text)
-        if match:
-            self.folds.clear()
-            self.anchor, self.pos = match.span()
-            self.follow_cursor = True
+        if step:
+            self.match_index = (self.match_index + step) % len(self.matches)
         else:
-            self.anchor = None
-            self.notify("No match")
+            self.match_index = next((i for i, m in enumerate(self.matches)
+                                     if m.start() >= self.search_origin), 0)
+        self.anchor, self.pos = self.matches[self.match_index].span()
+        for first, last in list(self.folds.items()):
+            if first < self.pos and last > self.anchor:
+                del self.folds[first]
+        self.follow_cursor = True
 
     def prompt_key(self, key):
         if key in ("\x1b", "\x03"):
@@ -743,26 +1014,21 @@ class Editor:
             self.prompt = None
             self.anchor = None
             return
-        if self.prompt == "!" and key == "[" and not self.query:
-            self.prompt = None
-            self.key(Paste("!["))
+        if self.prompt == "Find" and key in (curses.KEY_UP, curses.KEY_DOWN):
+            self.search(-1 if key == curses.KEY_UP else 1)
             return
         if key in ("\n", "\r", curses.KEY_ENTER):
-            if self.prompt == "!" and time.monotonic() - self.command_started < .04 and self.query:
-                # A whole line arrived in one burst from a legacy terminal.
-                self.prompt = None
-                self.key(Paste("!" + self.query + "\n"))
-                return
             if self.prompt == "Find":
-                self.search(True)
+                self.search(1)
             elif self.prompt == "History":
                 self.prompt = None
                 if self.history:
                     self.key("\r")
-            else:
-                self.save()
+            return
+        if self.prompt == "History" and isinstance(key, Mouse):
+            if key.action == "press":
                 self.prompt = None
-                self.run_shell(self.query)
+                self.key(key)
             return
         if self.prompt == "History" and key in (curses.KEY_UP, curses.KEY_DOWN):
             self.selected = max(0, min(len(self.history)-1, self.selected + (1 if key == curses.KEY_DOWN else -1)))
@@ -797,22 +1063,23 @@ class Editor:
             self.history = self.book.history(self.filter)
             self.selected = self.history_top = 0
 
-    def run_shell(self, command):
+    def run_shell(self):
+        self.save()
         shell = os.environ.get("SHELL") or "/bin/sh"
-        args = [shell, "-c", command] if command.strip() else [shell, "-i"]
         curses.def_prog_mode()
         terminal_modes(False)
         curses.endwin()
         try:
-            try:
-                result = subprocess.run(args)
-                if command.strip():
-                    print(f"\nExit {result.returncode} · Enter to return", end="", flush=True)
-                    sys.stdin.readline()
-            except KeyboardInterrupt:
-                print()
-            except OSError as error:
-                self.notify(str(error))
+            print("ttype · exit to return", flush=True)
+            with subprocess.Popen([shell, "-i"]) as child:
+                while child.poll() is None:
+                    try:
+                        child.wait()
+                    except KeyboardInterrupt:
+                        # The foreground shell handles interrupts and job control.
+                        continue
+        except OSError as error:
+            self.notify(str(error))
         finally:
             curses.reset_prog_mode()
             terminal_modes(True)
@@ -820,22 +1087,63 @@ class Editor:
             self.win.refresh()
             self.refresh()
 
+    def menu_rows(self):
+        if self.shortcut_top is not None:
+            return SHORTCUTS
+        if self.slash is None:
+            return ACTIONS
+        return [(label, prefix.split("\n")[0].strip(), prefix) for label, prefix in BLOCKS
+                if self.slash.casefold() in label.casefold()]
+
+    def filter_blocks(self, key):
+        if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
+            if not self.slash:
+                self.menu = self.slash = None
+                return True
+            self.slash = self.slash[:-1]
+        elif isinstance(key, str) and len(key) == 1 and key.isprintable():
+            self.slash += key
+        else:
+            return False
+        self.menu = 0
+        if not self.menu_rows():
+            # Ordinary paths and unmatched words are literal text.
+            text = "/" + self.slash
+            self.menu = self.slash = None
+            self.replace(self.pos, self.pos, [(ch, self.style) for ch in text])
+        return True
+
+    def insert_block(self, prefix):
+        line = self.document().line(self.pos)
+        padding = " " * line.indent
+        value = padding + prefix.replace("\n", "\n" + padding)
+        self.replace(line.start, line.end, [(ch, 0) for ch in value])
+        if prefix.count("\n") == 2:
+            self.pos = line.start + value.index("\n") + 1 + len(padding)
+
     def panel(self):
         h, w = self.win.getmaxyx()
         shortcuts = self.shortcut_top is not None
-        rows = SHORTCUTS if shortcuts else ACTIONS
+        rows = self.menu_rows()
         height = min(len(rows), max(1, h-4))
         width_limit = min(w-1, 42 if shortcuts else 32)
         left = min(10, w-1-width_limit) if shortcuts else 0
         first = self.shortcut_top if shortcuts else max(0, self.menu-height+1)
-        return left, h-height-2, width_limit, height, min(first, len(rows)-height)
+        top = h-height-2
+        if self.slash is not None and h >= 6 and w >= 12:
+            row, col = self.positions(w-2)[self.pos]
+            left = min(max(0, col), w-1-width_limit)
+            top = min(top, max(2, row-self.top+3))
+        return left, top, width_limit, height, min(first, len(rows)-height)
 
     def paint_panel(self):
         x, y, w, h, first = self.panel()
         shortcuts = self.shortcut_top is not None
-        rows = SHORTCUTS if shortcuts else ACTIONS
+        rows = self.menu_rows()
         title = "Shortcuts" if shortcuts else "Actions"
-        draw_text(self.win, y-1, x, (" "+title).ljust(w), curses.A_REVERSE)
+        if self.slash is not None:
+            title = "/" + self.slash
+        draw_text(self.win, y-1, x, (" "+title)[:w].ljust(w), curses.A_REVERSE)
         for i, row in enumerate(rows[first:first+h]):
             label, key = row[:2]
             line = " " + label
@@ -869,8 +1177,8 @@ class Editor:
                         self.selected-(h-3))
             self.history_top = start
             for i, (note, stamp, title, _) in enumerate(self.history[start:start+h-2], start):
-                date = time.strftime("%b %d %H:%M", time.localtime(stamp))
-                draw_text(win, i-start+1, 0, f" {title[:max(1,w-20)]}  {date}" if w >= 38 else f" {title}",
+                date = relative_time(stamp)
+                draw_text(win, i-start+1, 0, f" {title[:w-14]:<{w-14}} {date:>9}" if w >= 30 else f" {title}",
                           curses.A_REVERSE if i == self.selected else 0)
             if not self.history:
                 draw_text(win, 2, 0, "No matches" if self.filter else "No saved notes")
@@ -896,23 +1204,33 @@ class Editor:
             draw_text(win, 0, max(1,w-len(right)-2), right, curses.A_DIM)
             start, end = self.selection()
             doc = self.document()
+            active = doc.line(self.visible_offset(self.pos))
             stop = self.top + height
             limit = self.row_starts[stop] if stop < len(self.row_starts) else len(self.cells)
             for i in range(self.row_starts[self.top], limit):
                 ch, style = self.cells[i]
                 r, c = positions[i]
-                if r < 0:
+                if r < 0 or i in self.hidden:
                     continue
                 selected = start <= i < end
                 if ch == "\n" and not selected:
                     continue
-                if i in doc.groups:
+                if i in doc.symbols and not active.start <= i < active.end:
+                    ch = doc.symbols[i]
+                if i in doc.groups and not ch.isdigit() and (i != active.bullet or active.marker != ">>" or i+1 in self.hidden):
                     ch = "▸" if doc.groups[i][0] in self.folds else "▾"
                 attr = text_attr(style | doc.styles[i], selected, self.highlight)
+                if not selected and not (style | doc.styles[i]) & HIGHLIGHT and doc.heading_styles[i] in (1, 2):
+                    attr |= self.accents
                 if not selected and i in doc.markers:
                     attr = curses.A_DIM
                 elif not selected and i in doc.groups:
                     attr = self.accents
+                if i in doc.dividers and i != active.bullet:
+                    draw_text(win, r-self.top+1, c, "─" * max(1, w-c-3), curses.A_DIM)
+                    continue
+                if i in doc.divider_tail and not active.start <= i < active.end:
+                    continue
                 draw_text(win, r-self.top+1, c, " " if ch == "\n" else ch, attr)
             total = positions[-1][0] + 1
             if total > height:
@@ -929,6 +1247,9 @@ class Editor:
             self.paint_panel()
         if self.prompt:
             label = self.prompt + " "
+            if self.prompt == "Find" and self.query and w >= 22:
+                current = self.match_index+1 if self.matches else 0
+                label = f"Find {current}/{len(self.matches)}  "
             left = self.query[:self.query_pos]
             room = w - len(label) - 2
             used = 0
@@ -968,6 +1289,10 @@ class Editor:
     def key(self, k):
         if k in (curses.KEY_RESIZE, "\x11"):
             return True
+        shifted = isinstance(k, tuple) and k[0] == "shift"
+        direction = k[1] if shifted else k
+        if direction not in (curses.KEY_UP, curses.KEY_DOWN):
+            self.preferred_col = None
         if self.menu is not None or self.history is not None or self.prompt or not (isinstance(k, str) and len(k) == 1 and k.isprintable()):
             self.typing_until = 0
         if self.prompt:
@@ -982,7 +1307,7 @@ class Editor:
         if isinstance(k, Mouse) and k.action == "press" and (self.menu is not None or self.shortcut_top is not None):
             left, top, size, rows, first = self.panel()
             if not (left <= k.x < left+size and top <= k.y < top+rows):
-                self.menu = self.shortcut_top = self.pressed_row = None
+                self.menu = self.shortcut_top = self.pressed_row = self.slash = None
                 return True
         if self.shortcut_top is not None:
             if k == "\x1b" or (isinstance(k, Mouse) and k.action == "release" and k.y == h-1 and 0 <= k.x < 6):
@@ -1003,7 +1328,7 @@ class Editor:
             if (wheel and k.action == "wheel_up") or k == curses.KEY_PPAGE:
                 step = -step
             if self.menu is not None:
-                self.menu = max(0, min(len(ACTIONS)-1, self.menu + step))
+                self.menu = max(0, min(len(self.menu_rows())-1, self.menu + step))
             elif self.history is not None:
                 self.history_top = max(0, min(len(self.history)-height, self.history_top + step))
                 self.selected = max(self.history_top, min(self.selected, self.history_top + height-1))
@@ -1045,18 +1370,28 @@ class Editor:
                 self.selected = index
             k = "\r"
         if self.menu is not None:
+            if self.slash is not None and isinstance(k, Paste):
+                text = "/" + self.slash + k.text
+                self.menu = self.slash = None
+                return self.key(Paste(text))
+            if self.slash is not None and self.filter_blocks(k):
+                return True
             if k in (curses.KEY_UP, curses.KEY_DOWN):
-                self.menu = (self.menu + (1 if k == curses.KEY_DOWN else -1)) % len(ACTIONS)
+                self.menu = (self.menu + (1 if k == curses.KEY_DOWN else -1)) % len(self.menu_rows())
                 return True
             if k in ("\r", "\n", curses.KEY_ENTER):
-                k = ACTIONS[self.menu][2]
+                k = self.menu_rows()[self.menu][2]
+                if self.slash is not None:
+                    self.menu = self.slash = None
+                    self.insert_block(k)
+                    return True
                 if k is None:
                     self.menu = None
                     self.save()
                     return False
             elif k != "\x1b":
                 return True
-            self.menu = None
+            self.menu = self.slash = None
             if k == "\x1b":
                 return True
         elif k == "\x1b" and self.history is None:
@@ -1092,25 +1427,32 @@ class Editor:
         if k == "\x06":
             self.prompt, self.query, self.query_pos = "Find", "", 0
             self.search_origin = self.pos
+            self.matches = []
+            self.match_index = 0
             return True
-        if k == "shell" or (k == "!" and start == end and
-                            (not start or self.cells[start-1][0] == "\n") and
-                            (start == len(self.cells) or self.cells[start][0] == "\n")):
-            self.prompt, self.query, self.query_pos = "!", "", 0
-            self.command_started = time.monotonic()
+        if k == "shell":
+            self.run_shell()
             return True
-        if k == "!" and start == end and start and self.cells[start-1][0] == "\\" and (
-                start == 1 or self.cells[start-2][0] == "\n"):
-            self.typing_until = 0
-            self.replace(start-1, start, [("!", self.style)])
-            return True
+        if k in ("!", "/") and start == end:
+            line = self.document().line(self.visible_offset(start))
+            if not line.code and not line.text.strip():
+                if k == "/":
+                    self.slash = ""
+                    self.menu = 0
+                else:
+                    self.run_shell()
+                return True
+            if not line.code and start and line.text.strip() == "\\" and self.cells[start-1][0] == "\\":
+                self.typing_until = 0
+                self.replace(start-1, start, [(k, self.style)])
+                return True
         editing = isinstance(k, Paste) or (isinstance(k, str) and k.isprintable())
-        if self.folds and (editing or k in EDIT_KEYS):
+        if self.folds and (editing or k in EDIT_KEYS or k in STYLE_KEYS or k == curses.KEY_BTAB):
             if start < end and any(start < last and end > first for first, last in self.folds.items()):
                 self.folds.clear()
                 self.status = "List expanded. Review selection before editing."
                 return True
-            if start == end:
+            if start == end and k not in STYLE_KEYS:
                 self.pos = start = end = self.visible_offset(self.pos)
                 self.folds.pop(self.pos, None)
         if isinstance(k, Paste):
@@ -1131,55 +1473,33 @@ class Editor:
             self.toggle_list()
         elif k in ("\x1a", "\x19"):
             self.replay(k == "\x1a")
-        elif k in (curses.KEY_LEFT, curses.KEY_RIGHT):
-            self.follow_cursor = True
-            self.anchor = None
-            if start < end:
-                self.pos = start if k == curses.KEY_LEFT else end
-            elif k == curses.KEY_RIGHT:
-                self.pos = min(len(self.cells), self.pos + 1)
-                self.pos = self.folds.get(self.pos, self.pos)
-            else:
-                self.pos = max(0, self.visible_offset(self.pos) - 1)
-        elif k in (curses.KEY_HOME, curses.KEY_END, curses.KEY_UP, curses.KEY_DOWN):
-            self.follow_cursor = True
-            self.anchor = None
-            positions = self.positions(max(1, w-2))
-            row, col = positions[self.pos]
-            target = row + (k == curses.KEY_DOWN) - (k == curses.KEY_UP)
-            if target < 0:
-                return True
-            candidates = [i for i, (r, _) in enumerate(positions) if r == target]
-            if candidates:
-                if k == curses.KEY_HOME:
-                    self.pos = candidates[0]
-                elif k == curses.KEY_END:
-                    self.pos = candidates[-1]
-                else:
-                    self.pos = min(candidates, key=lambda i: abs(positions[i][1]-col))
+        elif shifted or k in (curses.KEY_LEFT, curses.KEY_RIGHT, curses.KEY_UP, curses.KEY_DOWN,
+                              curses.KEY_HOME, curses.KEY_END):
+            self.move(direction, shifted)
         elif start < end and k in ("\x7f", "\b", curses.KEY_BACKSPACE, curses.KEY_DC, "\x17", "\x0b"):
-            self.replace(start, end, [])
+            self.structure(start, end, [])
         elif k == "\x17":
             self.delete_word()
         elif k == "\x0b":
             self.delete_line()
         elif k in ("\x7f", "\b", curses.KEY_BACKSPACE):
-            if self.pos:
-                self.replace(self.pos-1, self.pos, [])
+            self.backspace()
         elif k == curses.KEY_DC:
             if self.pos < len(self.cells):
                 self.replace(self.pos, self.pos+1, [])
         elif k in ("\t", curses.KEY_BTAB):
             self.indent(k == curses.KEY_BTAB)
         elif k == "linebreak":
-            text = self.document().text
-            line = text[text.rfind("\n", 0, start)+1:start]
-            marker = LIST.match(line)
-            padding = len(marker[0]) if marker else len(line)-len(line.lstrip())
-            self.replace(start, end, [(ch, self.style) for ch in "\n"+" "*padding])
+            self.newline(start, end, soft=True)
         elif k in ("\n", "\r", curses.KEY_ENTER):
             self.newline(start, end)
         elif isinstance(k, str) and len(k) == 1 and k.isprintable():
+            if k == " " and start == end and start >= 2 and self.cells[start-2][0] == "[":
+                line = self.document().line(start)
+                if not line.code and line.text.strip() == "[]" and start == line.end:
+                    self.typing_until = 0
+                    self.replace(start-2, start, [(ch, self.style) for ch in "- [ ] "])
+                    return True
             self.replace(start, end, [(k, self.style)])
             self.typing_until = time.monotonic() + .8 if not k.isspace() else 0
         return True
@@ -1334,7 +1654,7 @@ def install():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="ttype", description=__doc__)
-    parser.add_argument("--version", action="version", version="ttype 1.1.0")
+    parser.add_argument("--version", action="version", version="ttype 2.0.0")
     parser.add_argument("--note", type=int, help="reopen a saved note by its number")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install", action="store_true", help="install for this user and enable daily updates")
