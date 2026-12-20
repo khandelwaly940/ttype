@@ -27,9 +27,10 @@ jobs:
       - name: Install the candidate and check the daily task
         shell: pwsh
         run: |
-          function Invoke-WebRequest { param([switch]$UseBasicParsing, $Uri, $OutFile) Copy-Item ./ttype $OutFile }
-          . ./docs/install.ps1
+          $script = Get-Content -Raw ./docs/install.ps1
+          Invoke-Expression ($script.Replace('/main/ttype', "/$env:GITHUB_SHA/ttype"))
           ttype --version
           if ($LASTEXITCODE -ne 0) { throw 'Launcher failed' }
+          $user = [Security.Principal.WindowsIdentity]::GetCurrent()
           $task = Get-ScheduledTask -TaskName "ttype update $($user.User.Value)"
           if ($task.Triggers.DaysInterval -ne 1) { throw 'Missing daily trigger' }
