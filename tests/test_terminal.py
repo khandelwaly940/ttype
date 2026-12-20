@@ -29,7 +29,7 @@ def check_terminal(folder):
 
     tmux("-f", "/dev/null", "new-session", "-d", "-x", "65", "-y", "24",
          "-e", f"XDG_DATA_HOME={folder}", "-e", "SHELL=/bin/sh",
-         "-e", f"HOME={folder}", str(Path(__file__).with_name("ttype").resolve()))
+         "-e", f"HOME={folder}", str(Path(__file__).resolve().parents[1] / "ttype"))
     try:
         wait_for("[Actions] [Shortcuts]")
         send("/head", "Enter", "Plan", "Enter", ">> Work", "Enter", "First", "Enter", "Second", "Enter", "Enter")

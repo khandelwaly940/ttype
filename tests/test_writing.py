@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-app = runpy.run_path(str(Path(__file__).with_name("ttype")))
+app = runpy.run_path(str(Path(__file__).resolve().parents[1] / "ttype"))
 Editor, Notebook, Paste = app["Editor"], app["Notebook"], app["Paste"]
 
 

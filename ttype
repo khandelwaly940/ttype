@@ -2,9 +2,7 @@
 """A small terminal notebook."""
 import argparse
 import base64
-import fcntl
 import hashlib
-import curses
 import json
 import os
 import plistlib
@@ -20,6 +18,19 @@ import unicodedata
 from collections import deque
 from pathlib import Path
 from typing import NamedTuple, Optional
+
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    import msvcrt
+else:
+    import fcntl
+
+try:
+    import curses
+except ImportError:
+    if WINDOWS:
+        sys.exit("Install windows-curses with python -m pip install windows-curses")
+    raise
 
 BOLD, UNDERLINE, HIGHLIGHT, ITALIC, CODE = 1, 2, 4, 8, 16
 STYLE_KEYS = {"\x02": BOLD, "\x15": UNDERLINE, "\x07": HIGHLIGHT}
@@ -108,8 +119,8 @@ class Markdown:
                             self.plain_tasks.add(line.bullet)
                         index = offset + line.item.start(3)
                         self.tasks.add(index)
-                        self.symbols[index-1] = "☐" if line.item[3] == " " else "☑"
-                        self.markers.update((index, index+1))
+                        # Keep all three cells clickable in both source and preview.
+                        self.symbols[index] = " " if line.item[3] == " " else "✓"
                     if line.marker == ">>":
                         self.symbols[line.bullet] = "▾"
                         self.markers.add(line.bullet+1)
@@ -398,6 +409,26 @@ NAV_KEYS = {
 
 def read_key(win):
     key = win.get_wch()
+    if WINDOWS:
+        if key == curses.KEY_MOUSE:
+            _, x, y, _, flags = curses.getmouse()
+            for flag, action in (("BUTTON4_PRESSED", "wheel_up"), ("BUTTON5_PRESSED", "wheel_down"),
+                                 ("BUTTON1_PRESSED", "press"), ("BUTTON1_RELEASED", "release"),
+                                 ("REPORT_MOUSE_POSITION", "move")):
+                if flags & getattr(curses, flag, 0):
+                    return Mouse(action, x, y)
+            return None
+        for name, arrow in (("KEY_SLEFT", curses.KEY_LEFT), ("KEY_SRIGHT", curses.KEY_RIGHT),
+                            ("KEY_SR", curses.KEY_UP), ("KEY_SF", curses.KEY_DOWN)):
+            if key == getattr(curses, name, None):
+                return ("shift", arrow)
+        if key == "\x16":
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                                     "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                                     "[Console]::Write((Get-Clipboard -Raw))"],
+                                    capture_output=True, timeout=5)
+            return Paste(result.stdout.decode("utf-8-sig", errors="replace"))
+        return key
     if key != "\x1b":
         return key
     # Read escape sequences ourselves: macOS curses versions differ in
@@ -453,7 +484,11 @@ def read_key(win):
 
 
 def copy_text(text):
-    if sys.platform == "darwin":
+    if WINDOWS:
+        command = ["powershell.exe", "-NoProfile", "-Command",
+                   "[Console]::InputEncoding = [Text.Encoding]::UTF8; "
+                   "Set-Clipboard -Value ([Console]::In.ReadToEnd())"]
+    elif sys.platform == "darwin":
         command = ["pbcopy"]
     elif os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
         command = ["wl-copy"]
@@ -462,7 +497,7 @@ def copy_text(text):
     else:
         return "Clipboard unavailable"
     try:
-        subprocess.run(command, input=text.encode("utf-8"), check=True, timeout=2,
+        subprocess.run(command, input=text.encode("utf-8"), check=True, timeout=5,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return "Clipboard unavailable"
@@ -470,6 +505,11 @@ def copy_text(text):
 
 
 def terminal_modes(enabled):
+    if WINDOWS:
+        if enabled:
+            curses.mouseinterval(0)
+        curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION if enabled else 0)
+        return
     if enabled:
         sys.stdout.write("\x1b[?2004h\x1b[?1002h\x1b[?1006h\x1b[>1u")
     else:
@@ -1072,13 +1112,16 @@ class Editor:
 
     def run_shell(self):
         self.save()
-        shell = os.environ.get("SHELL") or "/bin/sh"
+        if WINDOWS:
+            args = [shutil.which("pwsh.exe") or "powershell.exe", "-NoLogo"]
+        else:
+            args = [os.environ.get("SHELL") or "/bin/sh", "-i"]
         curses.def_prog_mode()
         terminal_modes(False)
         curses.endwin()
         try:
             print("ttype · exit to return", flush=True)
-            with subprocess.Popen([shell, "-i"]) as child:
+            with subprocess.Popen(args) as child:
                 while child.poll() is None:
                     try:
                         child.wait()
@@ -1229,6 +1272,10 @@ class Editor:
                 attr = text_attr(style | doc.styles[i], selected, self.highlight)
                 if not selected and not (style | doc.styles[i]) & HIGHLIGHT and doc.heading_styles[i] in (1, 2):
                     attr |= self.accents
+                if not selected and (i in doc.tasks or i-1 in doc.tasks or i+1 in doc.tasks):
+                    attr |= curses.A_BOLD
+                    if i in doc.tasks and ch == "✓":
+                        attr |= self.accents
                 if not selected and i in doc.markers:
                     attr = curses.A_DIM
                 elif not selected and i in doc.groups:
@@ -1524,7 +1571,7 @@ class Editor:
                 pass
         curses.raw()
         curses.nonl()
-        self.win.keypad(False)
+        self.win.keypad(WINDOWS)
         # Button-motion tracking, SGR coordinates, and disambiguated keys.
         self.win.refresh()
         terminal_modes(True)
@@ -1576,7 +1623,10 @@ class Editor:
 
 
 UPDATE_URL = "https://api.github.com/repos/khandelwaly940/ttype/contents/ttype?ref=main"
-INSTALL_DIR = Path.home() / ".local/share/ttype"
+if WINDOWS:
+    INSTALL_DIR = Path(os.environ["LOCALAPPDATA"]) / "ttype"
+else:
+    INSTALL_DIR = Path.home() / ".local/share/ttype"
 INSTALLED = INSTALL_DIR / "ttype"
 COMMAND = Path.home() / ".local/bin/ttype"
 
@@ -1588,7 +1638,8 @@ def write_atomic(path, data, mode):
         try:
             out.write(data)
             out.flush()
-            os.fchmod(out.fileno(), mode)
+            if not WINDOWS:
+                os.fchmod(out.fileno(), mode)
             os.fsync(out.fileno())
             out.close()
             os.replace(temp, path)
@@ -1600,7 +1651,11 @@ def write_atomic(path, data, mode):
 def update():
     # Lock the whole fetch/install operation across manual and scheduled runs.
     with (INSTALL_DIR / "update.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if WINDOWS:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(lock, fcntl.LOCK_EX)
         request = urllib.request.Request(UPDATE_URL, headers={"User-Agent": "ttype-updater"})
         with urllib.request.urlopen(request, timeout=30) as response:
             payload = json.loads(response.read(2_000_000))
@@ -1646,6 +1701,8 @@ def schedule_updates():
 
 
 def install():
+    if WINDOWS:
+        sys.exit("Use the PowerShell installer at https://yashkhandelwal.me/ttype/")
     if os.path.lexists(COMMAND) and not (COMMAND.is_symlink() and COMMAND.resolve() == INSTALLED):
         raise OSError(f"{COMMAND} already exists. Move it before installing this copy.")
     INSTALL_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1661,7 +1718,7 @@ def install():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="ttype", description=__doc__)
-    parser.add_argument("--version", action="version", version="ttype 2.0.0")
+    parser.add_argument("--version", action="version", version="ttype 2.1.0")
     parser.add_argument("--note", type=int, help="reopen a saved note by its number")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install", action="store_true", help="install for this user and enable daily updates")
