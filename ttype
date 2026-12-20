@@ -375,11 +375,17 @@ SHORTCUTS = tuple((label, key) for label, key, _ in ACTIONS if key) + (
     ("Word / line", "2 / 3 clicks"),
     ("Actions / back", "Esc"),
     ("Delete in history", "D / Delete"),
-    ("Delete word", "Option+Delete"),
-    ("Delete line", "Command+Delete"),
     ("Scroll", "Wheel / PgUp / PgDn"),
     ("Select and copy", "Drag"),
 )
+if sys.platform == "darwin":
+    SHORTCUTS += (("Delete word", "Option+Delete"), ("Delete line", "Command+Delete"))
+elif WINDOWS:
+    SHORTCUTS += (("Paste", "Ctrl+V"),)
+
+
+class ClipboardError(Exception):
+    pass
 
 
 class Paste(NamedTuple):
@@ -423,10 +429,13 @@ def read_key(win):
             if key == getattr(curses, name, None):
                 return ("shift", arrow)
         if key == "\x16":
-            result = subprocess.run(["powershell.exe", "-NoProfile", "-Command",
-                                     "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
-                                     "[Console]::Write((Get-Clipboard -Raw))"],
-                                    capture_output=True, timeout=5)
+            command = ["powershell.exe", "-NoProfile", "-Command",
+                       "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                       "[Console]::Write((Get-Clipboard -Raw))"]
+            try:
+                result = subprocess.run(command, capture_output=True, timeout=5, check=True)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise ClipboardError from error
             return Paste(result.stdout.decode("utf-8-sig", errors="replace"))
         return key
     if key != "\x1b":
@@ -1592,6 +1601,11 @@ class Editor:
             try:
                 k = read_key(self.win)
             except curses.error:
+                k = None
+            except ClipboardError:
+                self.status = "Clipboard unavailable"
+                self.notice_until = time.monotonic() + 2
+                pending_paint = True
                 k = None
             try:
                 if k is not None:

@@ -1,82 +1,64 @@
 # ttype
 
-A terminal notebook for macOS and Linux. Each launch opens a fresh note. Text and formatting autosave as you type, and open terminals share the same local history.
+ttype is a Markdown notebook for the terminal. Keep a checklist next to your code, open a shell to run a few commands, then type `exit` to pick up where you left off. Notes save automatically on your computer and share one searchable history across terminal windows.
 
-## Install
+[Website](https://yashkhandelwal.me/ttype/) · [Latest release](https://github.com/khandelwaly940/ttype/releases/latest) · [Report an issue](https://github.com/khandelwaly940/ttype/issues)
 
-[Download ttype](https://yashkhandelwal.me/ttype/) or run the installer with Python 3.8+, curses and curl available.
+## Installation
+
+### macOS and Linux
+
+Requires Python 3.8 or later with curses, plus curl. The Linux installer uses a systemd user session for daily updates.
 
 ```sh
 curl -fsSL https://yashkhandelwal.me/ttype/install.sh | sh
 ```
 
-Run `ttype` to start. The installer creates `~/.local/bin/ttype`. If your shell cannot find it, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile. For a source checkout, run `./ttype`.
+The installer puts `ttype` in `~/.local/bin`. Add that directory to your shell's `PATH` if needed.
 
-## Daily updates
+### Windows
 
-The installer registers a per-user macOS LaunchAgent or Linux systemd user timer. Install from a logged-in user session. The scheduler checks GitHub once a day, including while the editor is closed. Each push that changes the `ttype` executable on `main` becomes available to installed users. The updater checks the downloaded bytes against GitHub’s blob ID and atomically replaces the installed executable. Open a new session to use the update. Run `ttype --update` to check immediately.
+Install Python 3.12 and run this command in PowerShell. The installer creates an isolated Python environment with `windows-curses` and adds `ttype` to your user path.
 
-To remove the installation on macOS, run `launchctl bootout "gui/$(id -u)/me.yashkhandelwal.ttype.update"` and remove `~/Library/LaunchAgents/me.yashkhandelwal.ttype.update.plist`. On Linux, disable the timer with `systemctl --user disable --now ttype-update.timer`, delete `ttype-update.{timer,service}` from your systemd user configuration, and run `systemctl --user daemon-reload`. On either platform, remove the installed symlink `~/.local/bin/ttype` and program directory `~/.local/share/ttype`. Notes live in a separate directory described below.
+```powershell
+irm https://yashkhandelwal.me/ttype/install.ps1 | iex
+```
 
-## Shell
+## First note
 
-Type `!` on a blank line or choose **Actions → Shell**. ttype saves your note and opens your interactive shell immediately. Keep typing to run a command such as `!git status`. You can change directories, run programs and reuse shell history. Type `exit` to return to your note. Each visit starts a new shell in the directory where you launched ttype.
+Run `ttype` to start a new note. Type a title on the first line, then press Enter and type `/` to choose a block. To try a collapsible checklist, paste this example.
 
-Use `\!` or `\/` for a literal leading character. Inside fenced code blocks these characters are always text. Bracketed paste keeps commands in your notes. Terminals without bracketed paste send pasted content as keystrokes.
+```markdown
+# Release notes
+
+>> Before publishing
+  - [x] Run the tests
+  - [ ] Review the changelog
+```
+
+Type `[]` followed by a space to start a checklist. Press Enter to add another task or twice to finish the list. Click a checkbox to update a task. Click the triangle beside a section to fold its contents. The current line shows editable Markdown, while the rest of the note displays formatted text.
 
 ## Editing
 
-Click **[Shortcuts]** for the key reference. To exit, click **[Actions]** and choose **Save and quit**.
-
-Click **[Actions]** in the footer or press **Esc** to open the command menu. Click a command, or choose it with the arrow keys and Enter. Esc closes the menu. With text selected, Esc first clears the selection. The menu also works when tmux or your terminal reserves a shortcut such as Ctrl+B.
-
-| Keys | Action |
+| Action | Control |
 | --- | --- |
-| Ctrl+F | Find text. Enter or ↓ advances, ↑ goes back, and Esc closes search. |
-| / in history | Search note titles |
-| Double-click / triple-click | Select and copy a word / line |
-| Tab / Shift+Tab | Nest or outdent list items |
-| Shift+Enter | Continue on an indented line where supported |
-| Shift+arrows | Extend the selection |
-| Ctrl+G | Highlight the selection or toggle highlighting as you type |
-| Ctrl+T | Create a toggle section or fold and expand an existing parent |
-| Ctrl+B / Ctrl+U | Toggle bold / underline on selected text or for new typing |
-| Mouse wheel / two-finger scroll | Scroll the note or history. The insertion point stays in place while reading a note. |
-| Page Up / Page Down (Mac Fn+↑ / Fn+↓) | Scroll by one screen |
-| Click / arrow keys | Place or move the cursor in the note |
-| Drag and release | Select text and copy it to the clipboard. Hold the drag above or below the text area to scroll |
-| Option+Delete / Ctrl+W | Delete the previous word. At the start of a line, join it to the previous line |
-| Command+Delete / Ctrl+K | Delete the whole logical line, including wrapped portions |
-| Home / End | Move to the beginning / end of the displayed line |
-| Backspace / Delete | Remove the previous / next character |
-| Ctrl+Z / Ctrl+Y | Undo / redo edits to the current note |
-| Ctrl+S | Save immediately |
-| Ctrl+O | Open shared history, most recently edited first |
-| ↑ / ↓, Enter, Esc | Choose a saved note, open it, or return to editing |
-| D or Delete in history | Permanently delete the selected note. Press Y to confirm or Esc to cancel. |
-| Ctrl+N | Save and start a fresh note |
+| Browse notes and search titles | Ctrl+O, then / |
+| Start a new note | Ctrl+N |
+| Insert a block on a blank line | / |
+| Open an interactive shell on a blank line | ! |
+| Find text and move between matches | Ctrl+F, then ↑ or ↓ |
+| Bold, underline or highlight | Ctrl+B, Ctrl+U or Ctrl+G |
+| Create or fold a section | Ctrl+T |
+| Nest or outdent a list item and its children | Tab or Shift+Tab |
+| Select and copy | Drag, double-click a word or triple-click a line |
+| Undo or redo | Ctrl+Z or Ctrl+Y |
+| Delete a note | Ctrl+O, select the note, press D and confirm with Y |
+| Save and quit | Open **Actions** and choose **Save and quit** |
 
-History is local to your account. Click a history row or press Enter to open it. History and open notes refresh automatically when another terminal saves. Updates wait for active drags and pending edits. If edits overlap before either editor has refreshed, the later save creates a separate copy so both versions survive. Reopen a specific note from the shell with `ttype --note NUMBER`.
+Open **Shortcuts** for the full key reference. To reopen a note by number, run `ttype --note 3` with the number shown in its header. If your terminal intercepts a shortcut, press Esc to open **Actions**. Use `\!` or `\/` for a literal leading character. On Windows, Ctrl+V pastes clipboard text into the editor.
 
-Notes live in `~/.local/share/terminaltyper/notes.sqlite3`, or under `$XDG_DATA_HOME/terminaltyper` when configured.
+## Storage and updates
 
-## Markdown and lists
-
-On a blank line, type `/` and start typing a block name. Click a result or use the arrows and Enter. Esc cancels. For example, `/hea` filters the heading choices.
-
-Type Markdown directly or paste it. The current line shows its source. Other lines render headings, **bold**, *italics*, inline code and `==highlights==`. Use `>` for a quote, `---` for a divider and three backticks for a code fence.
-
-- Start an item with `- `, `1. ` or `[] `. Enter continues it. Click a checkbox to mark it complete.
-- Tab and Shift+Tab move items with their children. Press Enter on an empty item to move out one level. Backspace at the start of the text outdents or removes the marker.
-- Type `>> ` and a title, then press Enter to write inside the toggle. You can also press Ctrl+T on a title. Indented paragraphs, nested sections and tasks belong to the section.
-- Click the triangle to fold or reopen a section. ttype remembers folds when you reopen a note. Shift+Enter adds a continuation line in terminals that send the modifier.
-
-## Mac terminal settings
-
-Click in the text to place the cursor. Clicking past a line places it at the end. Drag in either direction and release to copy plain text using macOS `pbcopy`. Type or press Delete to replace or remove the selection. In Apple Terminal, enable **View → Allow Mouse Reporting** if the terminal handles the drag itself. [Apple Terminal shortcuts](https://support.apple.com/guide/terminal/trmlshtcts/mac)
-
-For Option+Delete in Apple Terminal, enable **Terminal → Settings → Profiles → Keyboard → Use Option as Meta key**. The editor accepts both Escape followed by Delete and the enhanced Option+Delete key sequence. [Apple Terminal keyboard settings](https://support.apple.com/guide/terminal/trmlkbrd/mac)
-
-Command+Delete works in terminals that forward the Command modifier using the kitty keyboard protocol. If your terminal intercepts it, use Ctrl+K or bind Command+Delete to send hex code `0x0b` in your terminal profile. In iTerm2 this is under **Settings → Profiles → Keys → Key Mappings → + → Send Hex Codes**.
-
-On Linux, drag-to-copy uses `wl-copy` on Wayland or `xclip` on X11.
+- **Notes** live in `~/.local/share/terminaltyper/notes.sqlite3` under your home directory. If `XDG_DATA_HOME` is set, ttype uses `$XDG_DATA_HOME/terminaltyper` instead. Close the editor before copying the database for a backup.
+- **Concurrent edits** refresh automatically. If two windows save conflicting edits, ttype keeps both versions as separate notes.
+- **Updates** run daily through launchd, systemd or Windows Task Scheduler. The installer follows the `ttype` file on `main`. Run `ttype --update` to check immediately, then reopen the editor. Use `ttype --version` to check your installed version.

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ttype · Terminal notes</title>
-  <meta name="description" content="Install ttype for macOS and Linux. Write Markdown notes and run shell commands in the same terminal.">
+  <meta name="description" content="Write Markdown notes, manage checklists and open your shell in the same terminal. Install ttype on Windows, macOS or Linux.">
   <style>
     :root {
       color-scheme: light dark;
@@ -28,20 +28,31 @@
     h1, code, dt, .terminal { font-family: "IBM Plex Mono", ui-monospace, monospace }
     h1 { margin: 0; font-size: 2rem; letter-spacing: -.08em }
     h1::after { content: ""; display: inline-block; width: .48em; height: .84em; margin-left: .14em; background: var(--link) }
+    .intro { margin-bottom: 1.65rem }
+    .intro h2 { font-size: clamp(1.8rem, 4.8vw, 2.55rem); letter-spacing: -.045em; line-height: 1.13; margin: 0 0 .8rem; max-width: 26ch }
+    .intro p { max-width: 59ch; font-size: 1.08rem }
     h2 { margin: 1.9rem 0 .5rem; font-size: 1.2rem }
     p { margin: .6rem 0; color: var(--muted) }
     .command { background: var(--paper); border: 1px solid var(--line); border-radius: .55rem; padding: .7rem .75rem .7rem 1rem }
     code { overflow-wrap: anywhere; font-size: .94rem }
     button { font: inherit; color: #132217; background: #b7ee9f; border: 0; border-radius: .35rem; padding: .42rem .85rem; cursor: pointer }
     button:hover { background: #a3e587 }
+    .platforms { display: flex; gap: 1.2rem; border-bottom: 1px solid var(--line) }
+    .platforms button { background: transparent; padding: .5rem 0; border-radius: 0; color: var(--muted); border-bottom: 2px solid transparent }
+    .platforms button[aria-pressed="true"] { color: var(--link); border-color: currentColor; font-weight: 600 }
+    button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px }
+    .platforms button:hover { color: var(--ink) }
+    #requirements { font-size: .96rem; margin-block: .9rem }
+    #download { color: var(--link) }
+    .guide { line-height: 1.55; font-size: .96rem }
     .terminal { background: #14201a; color: #edf5ec; border-radius: .65rem; padding: clamp(1rem,4vw,1.65rem); box-shadow: 0 8px 24px #0b191110 }
     .terminal { font-size: clamp(.92rem, 2vw, 1rem); line-height: 1.8 }
     .terminal strong { color: #9fe4dd; text-decoration: underline; text-underline-offset: .2em }
     .terminal details { margin-top: .5rem }
     .terminal summary, .terminal label, .terminal input { cursor: pointer }
     .terminal summary::marker { color: #9fe4dd }
-    .terminal label { display: flex; align-items: baseline; gap: .6em; margin-inline-start: 1.4em }
-    .terminal input { width: 1em; height: 1em; margin: 0; accent-color: #9fe4dd }
+    .terminal label { display: flex; align-items: center; gap: .68em; min-height: 2.2rem; margin-inline-start: 1.4em }
+    .terminal input { width: 1.23rem; height: 1.23rem; flex-shrink: 0; margin: 0; accent-color: #9fe4dd }
     .terminal label:has(:checked) span { opacity: .72; text-decoration: line-through }
     .terminal footer { justify-content: flex-start }
     .terminal a { color: inherit; text-decoration: none }
@@ -65,45 +76,72 @@
 <main>
   <header>
     <h1>ttype</h1>
-    <nav><a href="https://github.com/khandelwaly940/ttype/releases/tag/v2.0.0">v2.0.0</a><a href="https://github.com/khandelwaly940/ttype">GitHub</a></nav>
+    <nav><a href="https://github.com/khandelwaly940/ttype/releases/tag/v2.1.0">v2.1.0</a><a href="https://github.com/khandelwaly940/ttype">GitHub</a></nav>
   </header>
+  <section class="intro">
+    <h2>Write Markdown notes in your terminal.</h2>
+    <p>Keep a checklist beside your code. Type <code>!</code> on a blank line to run tests in your shell, then <code>exit</code> to return to the same line. Every edit saves locally.</p>
+  </section>
   <div class="terminal" aria-label="Example note">
     <header><span>ttype &nbsp; / &nbsp; #3</span><span>Saved</span></header>
-    <strong>Friday</strong>
+    <strong>Release checklist</strong>
     <details open>
-      <summary>Release</summary>
-      <label><input type="checkbox" checked><span>Test the installer</span></label>
+      <summary>Before publishing</summary>
+      <label><input type="checkbox" checked><span>Run the test suite</span></label>
       <label><input type="checkbox"><span>Update the <mark>README</mark></span></label>
     </details>
     <details>
-      <summary>Next week</summary>
+      <summary>After publishing</summary>
       <label><input type="checkbox"><span>Review feedback</span></label>
       <label><input type="checkbox"><span>Plan the next release</span></label>
     </details>
     <footer><a href="https://github.com/khandelwaly940/ttype#editing">[Actions]</a><a href="#controls">[Shortcuts]</a></footer>
   </div>
   <h2>Install</h2>
-  <p>macOS or Linux with Python 3.8+, curses and curl.</p>
+  <div class="platforms" role="group" aria-label="Installation platform">
+    <button type="button" id="unix" aria-pressed="true">macOS / Linux</button>
+    <button type="button" id="windows" aria-pressed="false">Windows</button>
+  </div>
+  <p id="requirements">Python 3.8+, curses and curl. Linux uses a systemd user session.</p>
   <div class="command">
     <code id="command">curl -fsSL https://yashkhandelwal.me/ttype/install.sh | sh</code>
     <button id="copy" type="button" aria-live="polite">Copy</button>
   </div>
-  <p>Run <code>ttype</code> to start. Notes save locally as you type.</p>
-  <p>The installer schedules daily updates with launchd on macOS or systemd on Linux.</p>
-  <h2 id="controls">Controls</h2>
+  <p class="guide">Run <code>ttype</code> to start a new note. The installer enables daily updates.</p>
+  <noscript><p>For Windows, see the <a href="https://github.com/khandelwaly940/ttype#windows">PowerShell instructions</a>.</p></noscript>
+  <h2 id="controls">Your first note</h2>
   <dl>
-    <div><dt>!</dt><dd>On a blank line, open your shell. Run commands until you type <code>exit</code> to return.</dd></div>
-    <div><dt>/</dt><dd>Choose a heading, list, toggle, quote, code block or divider.</dd></div>
+    <div><dt>[] + Space</dt><dd>Start a checklist. Press Enter for the next task and click a box to mark it done.</dd></div>
+    <div><dt>/</dt><dd>On a blank line, choose a heading, list, quote or code block.</dd></div>
     <div><dt>Ctrl+T</dt><dd>Turn a title into a section. Click its triangle to fold or reopen it.</dd></div>
     <div><dt>Tab · Shift+Tab</dt><dd>Move a list item and its children in or out one level.</dd></div>
     <div><dt>Ctrl+F</dt><dd>Find text. Use ↑ and ↓ to move between matches.</dd></div>
-    <div><dt>Ctrl+O</dt><dd>Open your notes. Press / to search titles.</dd></div>
+    <div><dt>Ctrl+O</dt><dd>Reopen notes from any terminal on this computer. Press / to search titles.</dd></div>
   </dl>
-  <footer><a href="install.sh" download="install-ttype.sh">Download installer</a><a href="https://github.com/khandelwaly940/ttype#editing">All controls</a></footer>
+  <footer><a id="download" href="install.sh" download="install-ttype.sh">Download installer</a><a href="https://github.com/khandelwaly940/ttype#editing">Editing guide</a></footer>
 </main>
 <script>
   const copy = document.querySelector('#copy')
   const command = document.querySelector('#command')
+  const unix = document.querySelector('#unix')
+  const windows = document.querySelector('#windows')
+  const download = document.querySelector('#download')
+  const requirements = document.querySelector('#requirements')
+  const unixCommand = command.textContent
+  const unixRequirements = requirements.textContent
+  function selectPlatform(isWindows) {
+    windows.setAttribute('aria-pressed', String(isWindows))
+    unix.setAttribute('aria-pressed', String(!isWindows))
+    command.textContent = isWindows ? 'irm https://yashkhandelwal.me/ttype/install.ps1 | iex' : unixCommand
+    requirements.textContent = isWindows ? 'Install Python 3.12, then run this command in PowerShell.' : unixRequirements
+    const extension = isWindows ? 'ps1' : 'sh'
+    download.href = 'install.' + extension
+    download.download = 'install-ttype.' + extension
+    copy.textContent = 'Copy'
+  }
+  windows.onclick = () => selectPlatform(true)
+  unix.onclick = () => selectPlatform(false)
+  selectPlatform(/^Win/i.test(navigator.userAgentData?.platform || navigator.platform))
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(command.textContent)

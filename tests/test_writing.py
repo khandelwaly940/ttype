@@ -41,6 +41,14 @@ class Writing(unittest.TestCase):
         self.send("\x1b", "\x13")
         self.assertEqual(self.book.history()[0][2], "Meeting")
 
+    def test_click_whole_checkbox(self):
+        self.send(Paste("- [ ] Task\nNext"))
+        for offset, mark in ((-1, "x"), (0, " "), (1, "x")):
+            row, col = self.e.positions(58)[3 + offset]
+            click = app["Mouse"]("press", col, row + 1)
+            self.assertEqual(self.send(click), f"- [{mark}] Task\nNext")
+            self.send(curses.KEY_DOWN)
+
     def test_numbers(self):
         self.send(*"1. One\rTwo\rThree", curses.KEY_UP, "\x0b")
         self.assertEqual(self.e.document().text, "1. One\n2. Three")

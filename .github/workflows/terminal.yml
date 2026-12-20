@@ -34,3 +34,7 @@ jobs:
           $user = [Security.Principal.WindowsIdentity]::GetCurrent()
           $task = Get-ScheduledTask -TaskName "ttype update $($user.User.Value)"
           if ($task.Triggers.DaysInterval -ne 1) { throw 'Missing daily trigger' }
+          if ($env:GITHUB_REF -eq 'refs/heads/main') {
+            ttype --update
+            if ($LASTEXITCODE -ne 0) { throw 'Update failed' }
+          }
